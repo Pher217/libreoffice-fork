@@ -219,3 +219,12 @@ solenv/gcc-wrappers/*.obj
 
 # graphify build output — canonical home is ~/dev/Graphify/{Project}/{repo}/
 graphify-out/
+
+# Build and configure artefacts that landed at the repository root (project#429).
+# Anchored to the root so the tracked upstream .dll/.bak/.log files in subtrees stay tracked.
+/*.log
+/*.bak
+/deleted_files.txt
+/libpkgconf-7.dll
+/pkgconf-2.4.3.exe
+/yes
