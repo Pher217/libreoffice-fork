@@ -81,8 +81,8 @@ echo "sandbox: $SANDBOX"
 # This is computed BEFORE the --restore branch on purpose. An earlier version
 # had --restore above it, so the one command documented as "put the sandbox
 # back" was the one command that would have deleted the probe it was written
-# to protect. --force is the only way past, and it prints what it is about to
-# destroy.
+# to protect. --force is the only way past. It restores only the files the
+# dry run lists, so a modified file outside that set is never touched.
 dirty=$(git -C "$SANDBOX" status --porcelain --untracked-files=no)
 
 refuse_dirty() {  # $1 = what we were about to do
@@ -158,9 +158,18 @@ if ! mkdir "$LOCK" 2>/dev/null; then
   echo "!! another build-sandbox run holds $LOCK -- wait for it, or remove it if stale" >&2
   exit 1
 fi
-trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+SYNC_LIST=$(mktemp)
+trap 'rmdir "$LOCK" 2>/dev/null; rm -f "$SYNC_LIST"' EXIT
 
-git -C "$SANDBOX" restore --source="$BRANCH" --worktree -- "${PATHS[@]}"
+# Restore exactly the set listed above, NUL-separated so odd filenames survive.
+# Restoring the bare pathspec instead rewrites every worktree-modified file
+# under it too, which is how a --force run with a 0-file dry run reverted an
+# uncommitted probe (project#309).
+git -C "$SANDBOX" diff -z --name-only HEAD "$BRANCH" -- "${PATHS[@]}" > "$SYNC_LIST"
+
+if [ "$n" -gt 0 ]; then
+  git -C "$SANDBOX" restore --source="$BRANCH" --worktree --pathspec-from-file="$SYNC_LIST" --pathspec-file-nul
+fi
 echo "synced. building..."
 # BUILD_CMD is a testability seam: the test suite sets it to `true` so the sync
 # and guard logic can be exercised without a multi-hour LibreOffice build.

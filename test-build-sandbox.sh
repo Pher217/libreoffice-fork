@@ -111,6 +111,31 @@ eq "untracked file at a branch-tracked path is refused" 1 \
 eq "  and it is left untouched" "unsaved work" "$(cat officelabs/a.cxx)"
 git -C "$FIXTURE" checkout -q -- officelabs/a.cxx 2>/dev/null || true
 
+# --- --force restores only the files the dry run lists (project#309) --------
+# `feature` changes only officelabs/a.cxx. A dirty file outside that set is the
+# staged-probe case: --force must sync the branch diff and leave the probe alone.
+git -C "$FIXTURE" checkout -q -- officelabs/a.cxx 2>/dev/null || true
+git -C "$FIXTURE" reset -q --hard HEAD
+echo "deliberate probe" > other/b.cxx
+probe=$(md5 -q other/b.cxx)
+BUILD_CMD=true "$SUT" --sandbox "$FIXTURE" --branch feature --paths . --force >/dev/null 2>&1
+eq "--force with a dirty file outside the branch diff exits 0" 0 $?
+eq "--force leaves the dirty file outside the diff byte-identical" "$probe" "$(md5 -q other/b.cxx)"
+eq "--force still syncs the file the branch diff lists" "patched" "$(cat officelabs/a.cxx)"
+eq "--force does not stage anything" "" "$(git -C "$FIXTURE" diff --cached --name-only)"
+
+# The exact report: the dry run lists 0 files because the branch equals HEAD.
+git -C "$FIXTURE" reset -q --hard HEAD
+git -C "$FIXTURE" branch -f same HEAD
+echo "deliberate probe" > other/b.cxx
+probe=$(md5 -q other/b.cxx)
+dry=$("$SUT" --sandbox "$FIXTURE" --branch same --paths . --dry-run 2>&1)
+case "$dry" in *"(0 file(s))"*) ok "the dry run lists 0 files for a branch equal to HEAD" ;;
+  *) bad "the dry run lists 0 files for a branch equal to HEAD" "(0 file(s))" "$dry" ;; esac
+BUILD_CMD=true "$SUT" --sandbox "$FIXTURE" --branch same --paths . --force >/dev/null 2>&1
+eq "--force on a 0-file dry run exits 0" 0 $?
+eq "--force on a 0-file dry run leaves the probe byte-identical" "$probe" "$(md5 -q other/b.cxx)"
+
 cd /; rm -rf "$FIXTURE"
 echo; echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
