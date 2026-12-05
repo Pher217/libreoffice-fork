@@ -46,14 +46,18 @@ OFFICELABS_DLLPUBLIC PortDecision decide(bool portInUse, bool healthIsOfficeLabs
 /// "pipe", and "uid" equals ownIdentity as a whole string. ownIdentity is the uid
 /// on unix, the user SID on Windows. A pre-#360 agent (no uid, TCP UNO), another
 /// user's agent, a null uid, an empty identity and non-JSON are all refused.
-/// The uid is self-asserted; isListenerOwnedBy is the check that does not trust it.
+/// The uid is self-asserted; isListenerOwnedBy is the check that does not trust it,
+/// and isReusableOfficeLabsAgent runs it first.
 OFFICELABS_DLLPUBLIC bool isReusableAgentHealth(std::string_view body,
                                                 std::string_view ownIdentity);
 
 #ifdef MACOSX
 /// Whether a process running as uid holds a TCP socket that listens on IPv4 port
-/// nPort at 127.0.0.1 or the wildcard address (project#360, Fable D7). Read from the
-/// kernel (libproc), so unlike /health it cannot be asserted by the listener.
+/// nPort at 127.0.0.1 (project#360, Fable D7). A wildcard listener does not count:
+/// with SO_REUSEPORT on it, another uid may bind the wildcard on that port too, and
+/// then either listener can take the connection. The bundled agent binds 127.0.0.1.
+/// Read from the kernel (libproc), so unlike /health it cannot be asserted by the
+/// listener.
 /// Sockets of other users' processes are not visible to an unprivileged caller, so
 /// a listener no process of uid holds reads as false. It is the holding process's
 /// uid that counts: libproc reports no socket owner (soi_stat.vst_uid reads 0).
@@ -73,8 +77,10 @@ OFFICELABS_DLLPUBLIC void ensureStarted();
 OFFICELABS_DLLPUBLIC void stop();
 
 #ifdef MACOSX
-/// Whether the agent listening on 127.0.0.1:nPort may be reused (project#360).
-/// ensureStarted() asks about 8766.
+/// Whether the agent listening on 127.0.0.1:nPort may be reused (project#360): this
+/// uid holds the listener (isListenerOwnedBy), and only then is its /health read
+/// and checked with isReusableAgentHealth against this uid. ensureStarted() asks
+/// about 8766.
 OFFICELABS_DLLPUBLIC bool isReusableOfficeLabsAgent(std::uint16_t nPort);
 #endif
 

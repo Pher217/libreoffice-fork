@@ -159,8 +159,7 @@ bool isListenerOwnedBy(std::uint16_t nPort, uid_t uid)
             if (rTcp.tcpsi_state != TSI_S_LISTEN || !(rIn.insi_vflag & INI_IPV4)
                 || ntohs(static_cast<std::uint16_t>(rIn.insi_lport)) != nPort)
                 continue;
-            const in_addr_t nAddr = ntohl(rIn.insi_laddr.ina_46.i46a_addr4.s_addr);
-            if (nAddr == INADDR_LOOPBACK || nAddr == INADDR_ANY)
+            if (ntohl(rIn.insi_laddr.ina_46.i46a_addr4.s_addr) == INADDR_LOOPBACK)
                 return true;
         }
     }
@@ -261,15 +260,24 @@ int connectLocal(std::uint16_t nPort, int nTimeoutMs)
 
 } // namespace
 
-/// Reuse only this user's pipe agent (project#360). /health must say so, and the
-/// kernel must agree that this uid owns the :8766 listener: the uid in /health is
-/// self-asserted (Fable D7), the listener owner is not. XNU's in_pcbbind refuses an
-/// unprivileged bind to a port another uid already holds (read in source, not
-/// measured with two users), so our listener on 127.0.0.1 or the wildcard is the
-/// one serving 127.0.0.1:8766. Still a check-then-use: the agent can exit and be
-/// replaced after this returns.
+/// Reuse only this user's pipe agent (project#360). The kernel must agree that this
+/// uid owns the 127.0.0.1 listener, and only then is /health read and parsed: the
+/// uid in /health is self-asserted (Fable D7), the listener owner is not, and the
+/// JSON parser is not fed a listener of another uid. XNU's in_pcbbind refuses an
+/// unprivileged bind to 127.0.0.1 or the wildcard on a port another uid holds at
+/// 127.0.0.1 (read in source, not measured with two users), so our 127.0.0.1
+/// listener is the one serving the connection. A wildcard listener is refused: with
+/// SO_REUSEPORT on it, another uid may bind the wildcard too. Still a
+/// check-then-use: the agent can exit and be replaced after this returns.
 bool isReusableOfficeLabsAgent(std::uint16_t nPort)
 {
+    const std::string own = std::to_string(::getuid());
+    if (!isListenerOwnedBy(nPort, ::getuid()))
+    {
+        SAL_WARN("officelabs.agent",
+                 "the 127.0.0.1:" << nPort << " listener is not owned by uid " << own);
+        return false;
+    }
     int fd = connectLocal(nPort, 300);
     if (fd < 0)
         return false;
@@ -287,18 +295,11 @@ bool isReusableOfficeLabsAgent(std::uint16_t nPort)
     const std::size_t nBody = resp.find("\r\n\r\n");
     if (!bHttp || resp.compare(9, 3, "200") != 0 || nBody == std::string::npos)
         return false;
-    const std::string own = std::to_string(::getuid());
     if (!isReusableAgentHealth(std::string_view(resp).substr(nBody + 4), own))
     {
         SAL_WARN("officelabs.agent", "the agent on :" << nPort
                                                       << " is not this user's pipe agent (uid "
                                                       << own << ")");
-        return false;
-    }
-    if (!isListenerOwnedBy(nPort, ::getuid()))
-    {
-        SAL_WARN("officelabs.agent",
-                 "the :" << nPort << " listener is not owned by uid " << own);
         return false;
     }
     return true;
