@@ -261,9 +261,11 @@ int connectLocal(int nTimeoutMs)
 
 /// Reuse only this user's pipe agent (project#360). /health must say so, and the
 /// kernel must agree that this uid owns the :8766 listener: the uid in /health is
-/// self-asserted (Fable D7), the listener owner is not. XNU refuses a second
-/// user's bind of a port another uid already holds, so our listener on
-/// 127.0.0.1 or the wildcard is the one serving 127.0.0.1:8766.
+/// self-asserted (Fable D7), the listener owner is not. XNU's in_pcbbind refuses an
+/// unprivileged bind to a port another uid already holds (read in source, not
+/// measured with two users), so our listener on 127.0.0.1 or the wildcard is the
+/// one serving 127.0.0.1:8766. Still a check-then-use: the agent can exit and be
+/// replaced after this returns.
 bool isReusableOfficeLabsAgent()
 {
     int fd = connectLocal(300);
