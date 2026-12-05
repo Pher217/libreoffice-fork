@@ -193,7 +193,7 @@ namespace BundledAgent {
 
 namespace {
 
-const int AGENT_PORT = 8766;
+const std::uint16_t AGENT_PORT = 8766;
 pid_t g_nSpawnedPid = 0;
 std::mutex g_aMutex;
 std::once_flag g_aOnce;
@@ -226,8 +226,8 @@ void mkdirp(const std::string& path)
     ::mkdir(path.c_str(), 0700);
 }
 
-/// Connects to 127.0.0.1:8766 with a short timeout; returns the fd or -1.
-int connectLocal(int nTimeoutMs)
+/// Connects to 127.0.0.1:nPort with a short timeout; returns the fd or -1.
+int connectLocal(std::uint16_t nPort, int nTimeoutMs)
 {
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
@@ -235,7 +235,7 @@ int connectLocal(int nTimeoutMs)
     ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(AGENT_PORT);
+    addr.sin_port = htons(nPort);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr);
     if (rc != 0 && errno == EINPROGRESS)
@@ -259,6 +259,8 @@ int connectLocal(int nTimeoutMs)
     return fd;
 }
 
+} // namespace
+
 /// Reuse only this user's pipe agent (project#360). /health must say so, and the
 /// kernel must agree that this uid owns the :8766 listener: the uid in /health is
 /// self-asserted (Fable D7), the listener owner is not. XNU's in_pcbbind refuses an
@@ -266,9 +268,9 @@ int connectLocal(int nTimeoutMs)
 /// measured with two users), so our listener on 127.0.0.1 or the wildcard is the
 /// one serving 127.0.0.1:8766. Still a check-then-use: the agent can exit and be
 /// replaced after this returns.
-bool isReusableOfficeLabsAgent()
+bool isReusableOfficeLabsAgent(std::uint16_t nPort)
 {
-    int fd = connectLocal(300);
+    int fd = connectLocal(nPort, 300);
     if (fd < 0)
         return false;
     const char req[] = "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
@@ -288,23 +290,25 @@ bool isReusableOfficeLabsAgent()
     const std::string own = std::to_string(::getuid());
     if (!isReusableAgentHealth(std::string_view(resp).substr(nBody + 4), own))
     {
-        SAL_WARN("officelabs.agent", "the agent on :" << AGENT_PORT
+        SAL_WARN("officelabs.agent", "the agent on :" << nPort
                                                       << " is not this user's pipe agent (uid "
                                                       << own << ")");
         return false;
     }
-    if (!isListenerOwnedBy(AGENT_PORT, ::getuid()))
+    if (!isListenerOwnedBy(nPort, ::getuid()))
     {
         SAL_WARN("officelabs.agent",
-                 "the :" << AGENT_PORT << " listener is not owned by uid " << own);
+                 "the :" << nPort << " listener is not owned by uid " << own);
         return false;
     }
     return true;
 }
 
+namespace {
+
 bool isPortInUse()
 {
-    int fd = connectLocal(300);
+    int fd = connectLocal(AGENT_PORT, 300);
     if (fd < 0)
         return false;
     ::close(fd);
@@ -345,7 +349,7 @@ void doStart()
     }
 
     const bool bInUse = isPortInUse();
-    const PortDecision eDecision = decide(bInUse, bInUse && isReusableOfficeLabsAgent());
+    const PortDecision eDecision = decide(bInUse, bInUse && isReusableOfficeLabsAgent(AGENT_PORT));
     if (eDecision == PortDecision::Reuse)
     {
         SAL_INFO("officelabs.agent", "agent already healthy on :" << AGENT_PORT << ", reusing");

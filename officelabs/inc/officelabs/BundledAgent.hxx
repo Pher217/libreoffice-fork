@@ -72,6 +72,12 @@ OFFICELABS_DLLPUBLIC void ensureStarted();
 /// Stops the agent only if ensureStarted() spawned it. Idempotent.
 OFFICELABS_DLLPUBLIC void stop();
 
+#ifdef MACOSX
+/// Whether the agent listening on 127.0.0.1:nPort may be reused (project#360).
+/// ensureStarted() asks about 8766.
+OFFICELABS_DLLPUBLIC bool isReusableOfficeLabsAgent(std::uint16_t nPort);
+#endif
+
 } // namespace BundledAgent
 
 } // namespace officelabs
