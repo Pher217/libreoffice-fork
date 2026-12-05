@@ -27,8 +27,11 @@
 #include <osl/interlck.h>
 #include <osl/process.h>
 #include <rtl/alloc.h>
+#include <rtl/ustring.hxx>
 #include <sal/log.hxx>
 #include <o3tl/char16_t2wchar_t.hxx>
+
+#include <sddl.h>
 
 #include <cassert>
 #include <string.h>
@@ -93,6 +96,42 @@ static void osl_destroyPipeImpl(oslPipe pPipe)
     free(pPipe);
 }
 
+/* Security attributes for a per-user pipe: only the user it is named for (pUserSid,
+   the token user's SID string from osl_getUserIdent) and LocalSystem may open it.
+   Without them CreateNamedPipeW applies the default DACL, which also grants read to
+   Everyone and Anonymous, and such an open takes an instance that the next
+   osl_acceptPipe hands out (OfficeLabs project#360). The SDDL API allocates with
+   LocalAlloc and returns a self-relative descriptor, so it is byte-copied to malloc
+   memory and osl_destroyPipeImpl frees it like the NULL-DACL one. Returns nullptr if
+   the descriptor cannot be built. */
+static PSECURITY_ATTRIBUTES osl_createUserOnlySecurity(rtl_uString* pUserSid)
+{
+    const OUString aSddl = "D:P(A;;GA;;;" + OUString::unacquired(&pUserSid) + ")(A;;GA;;;SY)";
+    PSECURITY_DESCRIPTOR pLocalSecDesc = nullptr;
+    ULONG nLength = 0;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            o3tl::toW(aSddl.getStr()), SDDL_REVISION_1, &pLocalSecDesc, &nLength))
+    {
+        SAL_WARN("sal.osl.pipe", "cannot build the per-user pipe DACL: " << GetLastError());
+        return nullptr;
+    }
+
+    PSECURITY_DESCRIPTOR pSecDesc = malloc(nLength);
+    assert(pSecDesc); // Don't handle OOM conditions
+    memcpy(pSecDesc, pLocalSecDesc, nLength);
+    LocalFree(pLocalSecDesc);
+
+    PSECURITY_ATTRIBUTES pSecAttr
+        = static_cast< PSECURITY_ATTRIBUTES >(malloc(sizeof(SECURITY_ATTRIBUTES)));
+    assert(pSecAttr); // Don't handle OOM conditions
+    pSecAttr->nLength = sizeof(SECURITY_ATTRIBUTES);
+    pSecAttr->lpSecurityDescriptor = pSecDesc;
+    pSecAttr->bInheritHandle = FALSE;
+
+    return pSecAttr;
+}
+
 oslPipe SAL_CALL osl_createPipe(rtl_uString *strPipeName, oslPipeOptions Options,
                        oslSecurity Security)
 {
@@ -117,8 +156,19 @@ oslPipe SAL_CALL osl_createPipe(rtl_uString *strPipeName, oslPipeOptions Options
         rtl_uString_newConcat(&temp, name, Ident);
         rtl_uString_newConcat(&name, temp, Delim);
 
+        if (Options & osl_Pipe_CREATE)
+            pSecAttr = osl_createUserOnlySecurity(Ident);
+
         rtl_uString_release(Ident);
         rtl_uString_release(Delim);
+
+        if ((Options & osl_Pipe_CREATE) && !pSecAttr)
+        {
+            rtl_uString_release(temp);
+            rtl_uString_release(name);
+            rtl_uString_release(path);
+            return nullptr;
+        }
     }
     else
     {
@@ -151,6 +201,9 @@ oslPipe SAL_CALL osl_createPipe(rtl_uString *strPipeName, oslPipeOptions Options
 
     osl_atomic_increment(&(pPipe->m_Reference));
 
+    /* owned by the pipe from here on, so that every failure below frees it */
+    pPipe->m_Security = pSecAttr;
+
     /* build system pipe name */
     rtl_uString_assign(&temp, path);
     rtl_uString_newConcat(&path, temp, name);
@@ -167,7 +220,6 @@ oslPipe SAL_CALL osl_createPipe(rtl_uString *strPipeName, oslPipeOptions Options
         {
             if (GetLastError() != ERROR_ALREADY_EXISTS)
             {
-                pPipe->m_Security = pSecAttr;
                 rtl_uString_assign(&pPipe->m_Name, name);
 
                 /* try to open system pipe. The pipe namespace is machine-global and the
@@ -351,7 +403,8 @@ oslPipe SAL_CALL osl_acceptPipe(oslPipe pPipe)
     rtl_uString_newConcat(&path, temp, pPipe->m_Name);
     rtl_uString_release(temp);
 
-    // prepare for next accept
+    // prepare for next accept, with the same security as the first instance
+    // (pAcceptedPipe->m_Security is always null)
     pPipe->m_File =
         CreateNamedPipeW(o3tl::toW(path->buffer),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
@@ -359,7 +412,7 @@ oslPipe SAL_CALL osl_acceptPipe(oslPipe pPipe)
             PIPE_UNLIMITED_INSTANCES,
             4096, 4096,
             NMPWAIT_WAIT_FOREVER,
-            pAcceptedPipe->m_Security);
+            pPipe->m_Security);
     rtl_uString_release(path);
 
     return pAcceptedPipe;
