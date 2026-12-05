@@ -170,11 +170,16 @@ oslPipe SAL_CALL osl_createPipe(rtl_uString *strPipeName, oslPipeOptions Options
                 pPipe->m_Security = pSecAttr;
                 rtl_uString_assign(&pPipe->m_Name, name);
 
-                /* try to open system pipe */
+                /* try to open system pipe. The pipe namespace is machine-global and the
+                   mutex above is per-session, so another session can create this name
+                   first; FILE_FLAG_FIRST_PIPE_INSTANCE makes that squat fail here instead
+                   of quietly joining the squatter's pipe. Later instances, made in
+                   osl_acceptPipe, must not carry it (OfficeLabs project#360). */
                 pPipe->m_File = CreateNamedPipeW(
                     o3tl::toW(path->buffer),
-                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                    PIPE_WAIT | PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                    PIPE_WAIT | PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE
+                        | PIPE_REJECT_REMOTE_CLIENTS,
                     PIPE_UNLIMITED_INSTANCES,
                     4096, 4096,
                     NMPWAIT_WAIT_FOREVER,
@@ -207,13 +212,16 @@ oslPipe SAL_CALL osl_createPipe(rtl_uString *strPipeName, oslPipeOptions Options
             /* first try to open system pipe */
             if (bPipeAvailable)
             {
+                /* SECURITY_IDENTIFICATION: whoever serves this pipe may learn who we
+                   are, never act as us (OfficeLabs project#360). */
                 pPipe->m_File = CreateFileW(
                     o3tl::toW(path->buffer),
                     GENERIC_READ|GENERIC_WRITE,
                     FILE_SHARE_READ | FILE_SHARE_WRITE,
                     nullptr,
                     OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED
+                        | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                     nullptr);
 
                 if (pPipe->m_File != INVALID_HANDLE_VALUE)
@@ -347,7 +355,7 @@ oslPipe SAL_CALL osl_acceptPipe(oslPipe pPipe)
     pPipe->m_File =
         CreateNamedPipeW(o3tl::toW(path->buffer),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-            PIPE_WAIT | PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
+            PIPE_WAIT | PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             4096, 4096,
             NMPWAIT_WAIT_FOREVER,
