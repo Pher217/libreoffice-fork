@@ -151,10 +151,12 @@ svx/source/tbxctrls/StylesPreviewWindow.cxx
 # Setup.xcu sets the default acceptor the agent connects to. The two osl pipe files
 # harden every per-user pipe: unix makes the socket 0600 regardless of umask; Windows
 # refuses to join a squatter's pipe (FILE_FLAG_FIRST_PIPE_INSTANCE), rejects remote
-# clients, and connects at SECURITY_IDENTIFICATION. Keep all three on a refresh.
+# clients, and connects at SECURITY_IDENTIFICATION. osl_Pipe.cxx tests the unix mode.
+# Keep all of them on a refresh.
 officecfg/registry/data/org/openoffice/Setup.xcu
 sal/osl/unx/pipe.cxx
 sal/osl/w32/pipe.cxx
+sal/qa/osl/pipe/osl_Pipe.cxx
 
 ## --- App startup -----------------------------------------------------------------
 desktop/source/app/app.cxx
