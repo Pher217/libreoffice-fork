@@ -16,8 +16,13 @@
 #include <algorithm>
 
 #ifdef MACOSX
+#include <string>
+#include <thread>
+
 #include <arpa/inet.h>
+#include <libproc.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -32,15 +37,15 @@ bool has(const std::vector<std::string>& v, const std::string& s)
 }
 
 #ifdef MACOSX
-/// A TCP socket bound to 127.0.0.1 on an ephemeral port; listening when bListen.
+/// A TCP socket bound to nAddr on an ephemeral port; listening when bListen.
 /// Returns the fd and stores the port in rPort.
-int openLoopbackSocket(bool bListen, std::uint16_t& rPort)
+int openSocket(bool bListen, std::uint16_t& rPort, in_addr_t nAddr = INADDR_LOOPBACK)
 {
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     CPPUNIT_ASSERT(fd >= 0);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_addr.s_addr = htonl(nAddr);
     CPPUNIT_ASSERT_EQUAL(0, ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr));
     if (bListen)
         CPPUNIT_ASSERT_EQUAL(0, ::listen(fd, 1));
@@ -48,6 +53,42 @@ int openLoopbackSocket(bool bListen, std::uint16_t& rPort)
     CPPUNIT_ASSERT_EQUAL(0, ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len));
     rPort = ntohs(addr.sin_port);
     return fd;
+}
+
+/// Answers one HTTP request on the listening fd with 200 and body, then closes the
+/// connection. Gives up after 5 s without a client, so a check that never connects
+/// cannot hang the test.
+void serveOneHealth(int nListenFd, std::string aBody)
+{
+    pollfd aPoll{ nListenFd, POLLIN, 0 };
+    if (::poll(&aPoll, 1, 5000) != 1)
+        return;
+    const int fd = ::accept(nListenFd, nullptr, nullptr);
+    if (fd < 0)
+        return;
+    std::string aRequest;
+    char buf[512];
+    ssize_t n;
+    while (aRequest.find("\r\n\r\n") == std::string::npos
+           && (n = ::recv(fd, buf, sizeof buf, 0)) > 0)
+        aRequest.append(buf, static_cast<std::size_t>(n));
+    const std::string aResponse
+        = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n" + aBody;
+    ::send(fd, aResponse.data(), aResponse.size(), 0);
+    ::close(fd);
+}
+
+/// isReusableOfficeLabsAgent against a listener of this process on 127.0.0.1 that
+/// serves aBody as /health once.
+bool reusableWithHealth(const std::string& aBody)
+{
+    std::uint16_t nPort = 0;
+    const int fd = openSocket(true, nPort);
+    std::thread aServer(serveOneHealth, fd, aBody);
+    const bool bReusable = BundledAgent::isReusableOfficeLabsAgent(nPort);
+    aServer.join();
+    ::close(fd);
+    return bReusable;
 }
 #endif
 
@@ -232,19 +273,23 @@ public:
     void testListenerOwnedBySelf()
     {
         std::uint16_t nPort = 0;
-        const int fd = openLoopbackSocket(true, nPort);
+        const int fd = openSocket(true, nPort);
         const bool bOwned = isListenerOwnedBy(nPort, ::getuid());
         ::close(fd);
         CPPUNIT_ASSERT(bOwned);
     }
 
-    // GIVEN this process listening on a loopback port WHEN asked about another uid
-    // THEN no.
+    // GIVEN this process listening on a loopback port, and uid 0, which owns running
+    // processes (launchd) but not this listener WHEN asked whether uid 0 owns it
+    // THEN no. A uid with no processes would pass without ever reaching the socket
+    // scan.
     void testListenerNotOwnedByOtherUid()
     {
+        CPPUNIT_ASSERT(::getuid() != 0);
+        CPPUNIT_ASSERT(::proc_listpids(PROC_UID_ONLY, 0, nullptr, 0) > 0);
         std::uint16_t nPort = 0;
-        const int fd = openLoopbackSocket(true, nPort);
-        const bool bOwned = isListenerOwnedBy(nPort, ::getuid() + 1);
+        const int fd = openSocket(true, nPort);
+        const bool bOwned = isListenerOwnedBy(nPort, 0);
         ::close(fd);
         CPPUNIT_ASSERT(!bOwned);
     }
@@ -253,10 +298,40 @@ public:
     void testBoundNotListeningIsNotOwnedListener()
     {
         std::uint16_t nPort = 0;
-        const int fd = openLoopbackSocket(false, nPort);
+        const int fd = openSocket(false, nPort);
         const bool bOwned = isListenerOwnedBy(nPort, ::getuid());
         ::close(fd);
         CPPUNIT_ASSERT(!bOwned);
+    }
+
+    // GIVEN this process listening on the wildcard address WHEN asked whether our
+    // uid owns a 127.0.0.1 listener THEN no: the bundled agent binds 127.0.0.1, and
+    // a wildcard bind can be shared with another uid through SO_REUSEPORT.
+    void testWildcardListenerRefused()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort, INADDR_ANY);
+        const bool bOwned = isListenerOwnedBy(nPort, ::getuid());
+        ::close(fd);
+        CPPUNIT_ASSERT(!bOwned);
+    }
+
+    // GIVEN our own loopback listener whose /health is a healthy agent of this uid on
+    // a transport other than the pipe WHEN asked whether it is reusable THEN no.
+    void testReusableAgentNonPipeHealthRefused()
+    {
+        const std::string aUid = std::to_string(::getuid());
+        CPPUNIT_ASSERT(!reusableWithHealth(R"({"status":"healthy","uid":")" + aUid
+                                           + R"(","uno_transport":"socket"})"));
+    }
+
+    // GIVEN our own loopback listener whose /health is this uid's healthy pipe agent
+    // WHEN asked whether it is reusable THEN yes.
+    void testReusableAgentOwnPipeHealthAccepted()
+    {
+        const std::string aUid = std::to_string(::getuid());
+        CPPUNIT_ASSERT(reusableWithHealth(R"({"status":"healthy","uid":")" + aUid
+                                          + R"(","uno_transport":"pipe"})"));
     }
 #endif
 
@@ -286,6 +361,9 @@ public:
     CPPUNIT_TEST(testListenerOwnedBySelf);
     CPPUNIT_TEST(testListenerNotOwnedByOtherUid);
     CPPUNIT_TEST(testBoundNotListeningIsNotOwnedListener);
+    CPPUNIT_TEST(testWildcardListenerRefused);
+    CPPUNIT_TEST(testReusableAgentNonPipeHealthRefused);
+    CPPUNIT_TEST(testReusableAgentOwnPipeHealthAccepted);
 #endif
     CPPUNIT_TEST_SUITE_END();
 };
