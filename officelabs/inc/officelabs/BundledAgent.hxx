@@ -14,10 +14,15 @@
 
 #include <officelabs/officelabsdllapi.h>
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifdef MACOSX
+#include <sys/types.h>
+#endif
 
 namespace officelabs {
 
@@ -30,11 +35,30 @@ OFFICELABS_DLLPUBLIC void parseConfig(std::string_view text, std::map<std::strin
 enum class PortDecision
 {
     Spawn,   ///< port is free: start our own agent
-    Reuse,   ///< port held by an OfficeLabs agent: use it, never kill it
-    Blocked, ///< port held by something else: leave it alone, start nothing
+    Reuse,   ///< port held by this user's OfficeLabs pipe agent: use it, never kill it
+    Blocked, ///< port held by anything else: leave it alone, start nothing
 };
 
 OFFICELABS_DLLPUBLIC PortDecision decide(bool portInUse, bool healthIsOfficeLabsAgent);
+
+/// Whether a /health response body (JSON) comes from an agent this process may
+/// reuse (project#360): top-level "status" is "healthy", "uno_transport" is
+/// "pipe", and "uid" equals ownIdentity as a whole string. ownIdentity is the uid
+/// on unix, the user SID on Windows. A pre-#360 agent (no uid, TCP UNO), another
+/// user's agent, a null uid, an empty identity and non-JSON are all refused.
+/// The uid is self-asserted; isListenerOwnedBy is the check that does not trust it.
+OFFICELABS_DLLPUBLIC bool isReusableAgentHealth(std::string_view body,
+                                                std::string_view ownIdentity);
+
+#ifdef MACOSX
+/// Whether a process running as uid holds a TCP socket that listens on IPv4 port
+/// nPort at 127.0.0.1 or the wildcard address (project#360, Fable D7). Read from the
+/// kernel (libproc), so unlike /health it cannot be asserted by the listener.
+/// Sockets of other users' processes are not visible to an unprivileged caller, so
+/// a listener no process of uid holds reads as false. It is the holding process's
+/// uid that counts: libproc reports no socket owner (soi_stat.vst_uid reads 0).
+OFFICELABS_DLLPUBLIC bool isListenerOwnedBy(std::uint16_t nPort, uid_t uid);
+#endif
 
 /// KEY=VALUE strings for the agent process: defaults, overridden by cfg, plus
 /// HOME (when set) and a minimal PATH.

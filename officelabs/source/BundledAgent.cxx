@@ -4,9 +4,13 @@
 
 #include <sal/log.hxx>
 
+#include <boost/property_tree/json_parser.hpp>
+#include <boost/property_tree/ptree.hpp>
+
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
+#include <sstream>
 
 #ifdef MACOSX
 #include <mutex>
@@ -17,6 +21,7 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -86,6 +91,82 @@ PortDecision decide(bool portInUse, bool healthIsOfficeLabsAgent)
         return PortDecision::Spawn;
     return healthIsOfficeLabsAgent ? PortDecision::Reuse : PortDecision::Blocked;
 }
+
+bool isReusableAgentHealth(std::string_view body, std::string_view ownIdentity)
+{
+    if (ownIdentity.empty())
+        return false;
+    boost::property_tree::ptree aTree;
+    try
+    {
+        std::istringstream aStream{ std::string(body) };
+        boost::property_tree::read_json(aStream, aTree);
+    }
+    catch (const boost::property_tree::ptree_error&)
+    {
+        return false;
+    }
+    // property_tree keeps no JSON types: null reads as "null", an object as "".
+    const auto field = [&aTree](const char* pKey) {
+        const auto aChild = aTree.get_child_optional(pKey);
+        return (aChild && aChild->empty()) ? aChild->data() : std::string();
+    };
+    return field("status") == "healthy" && field("uno_transport") == "pipe"
+           && field("uid") == ownIdentity;
+}
+
+#ifdef MACOSX
+bool isListenerOwnedBy(std::uint16_t nPort, uid_t uid)
+{
+    int nBytes = ::proc_listpids(PROC_UID_ONLY, uid, nullptr, 0);
+    if (nBytes <= 0)
+        return false;
+    // Room for processes started between the two calls.
+    std::vector<pid_t> aPids(static_cast<std::size_t>(nBytes) / sizeof(pid_t) + 64);
+    nBytes = ::proc_listpids(PROC_UID_ONLY, uid, aPids.data(),
+                             static_cast<int>(aPids.size() * sizeof(pid_t)));
+    if (nBytes <= 0)
+        return false;
+    aPids.resize(static_cast<std::size_t>(nBytes) / sizeof(pid_t));
+
+    for (const pid_t nPid : aPids)
+    {
+        if (nPid <= 0)
+            continue;
+        int nFdBytes = ::proc_pidinfo(nPid, PROC_PIDLISTFDS, 0, nullptr, 0);
+        if (nFdBytes <= 0)
+            continue;
+        std::vector<proc_fdinfo> aFds(static_cast<std::size_t>(nFdBytes) / sizeof(proc_fdinfo)
+                                      + 16);
+        nFdBytes = ::proc_pidinfo(nPid, PROC_PIDLISTFDS, 0, aFds.data(),
+                                  static_cast<int>(aFds.size() * sizeof(proc_fdinfo)));
+        if (nFdBytes <= 0)
+            continue;
+        aFds.resize(static_cast<std::size_t>(nFdBytes) / sizeof(proc_fdinfo));
+
+        for (const proc_fdinfo& rFd : aFds)
+        {
+            if (rFd.proc_fdtype != PROX_FDTYPE_SOCKET)
+                continue;
+            socket_fdinfo aInfo;
+            if (::proc_pidfdinfo(nPid, rFd.proc_fd, PROC_PIDFDSOCKETINFO, &aInfo, sizeof aInfo)
+                != static_cast<int>(sizeof aInfo))
+                continue;
+            if (aInfo.psi.soi_kind != SOCKINFO_TCP)
+                continue;
+            const tcp_sockinfo& rTcp = aInfo.psi.soi_proto.pri_tcp;
+            const in_sockinfo& rIn = rTcp.tcpsi_ini;
+            if (rTcp.tcpsi_state != TSI_S_LISTEN || !(rIn.insi_vflag & INI_IPV4)
+                || ntohs(static_cast<std::uint16_t>(rIn.insi_lport)) != nPort)
+                continue;
+            const in_addr_t nAddr = ntohl(rIn.insi_laddr.ina_46.i46a_addr4.s_addr);
+            if (nAddr == INADDR_LOOPBACK || nAddr == INADDR_ANY)
+                return true;
+        }
+    }
+    return false;
+}
+#endif
 
 std::vector<std::string> buildEnv(const std::map<std::string, std::string>& cfg)
 {
@@ -178,7 +259,12 @@ int connectLocal(int nTimeoutMs)
     return fd;
 }
 
-bool isHealthyOfficeLabsAgent()
+/// Reuse only this user's pipe agent (project#360). /health must say so, and the
+/// kernel must agree that this uid owns the :8766 listener: the uid in /health is
+/// self-asserted (Fable D7), the listener owner is not. XNU refuses a second
+/// user's bind of a port another uid already holds, so our listener on
+/// 127.0.0.1 or the wildcard is the one serving 127.0.0.1:8766.
+bool isReusableOfficeLabsAgent()
 {
     int fd = connectLocal(300);
     if (fd < 0)
@@ -194,7 +280,24 @@ bool isHealthyOfficeLabsAgent()
     }
     ::close(fd);
     const bool bHttp = resp.compare(0, 5, "HTTP/") == 0 && resp.size() > 12;
-    return bHttp && resp.compare(9, 3, "200") == 0 && resp.find("healthy") != std::string::npos;
+    const std::size_t nBody = resp.find("\r\n\r\n");
+    if (!bHttp || resp.compare(9, 3, "200") != 0 || nBody == std::string::npos)
+        return false;
+    const std::string own = std::to_string(::getuid());
+    if (!isReusableAgentHealth(std::string_view(resp).substr(nBody + 4), own))
+    {
+        SAL_WARN("officelabs.agent", "the agent on :" << AGENT_PORT
+                                                      << " is not this user's pipe agent (uid "
+                                                      << own << ")");
+        return false;
+    }
+    if (!isListenerOwnedBy(AGENT_PORT, ::getuid()))
+    {
+        SAL_WARN("officelabs.agent",
+                 "the :" << AGENT_PORT << " listener is not owned by uid " << own);
+        return false;
+    }
+    return true;
 }
 
 bool isPortInUse()
@@ -240,7 +343,7 @@ void doStart()
     }
 
     const bool bInUse = isPortInUse();
-    const PortDecision eDecision = decide(bInUse, bInUse && isHealthyOfficeLabsAgent());
+    const PortDecision eDecision = decide(bInUse, bInUse && isReusableOfficeLabsAgent());
     if (eDecision == PortDecision::Reuse)
     {
         SAL_INFO("officelabs.agent", "agent already healthy on :" << AGENT_PORT << ", reusing");
