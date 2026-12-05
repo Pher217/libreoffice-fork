@@ -1746,6 +1746,46 @@ void WinSalFrame::SetScreenNumber( unsigned int nNewScreen )
     }
 }
 
+namespace
+{
+// OfficeLabs (project#358): no shortcut carries our per-module AppUserModelIDs, so the shell
+// had nothing to resolve e.g. "CreativePandas.OfficeLabs.Impress" to and fell back to the
+// generic soffice.exe icon for the taskbar button. The relaunch properties name the module
+// icon explicitly. Icon ids are the ICON resources in desktop/util/officeloader.rc.
+struct ModuleRelaunch
+{
+    std::u16string_view aSuffix;
+    int nIconResId;
+    std::u16string_view aSwitch;
+};
+
+constexpr ModuleRelaunch aModuleRelaunch[] = {
+    { u"Writer", 2, u" --writer" },   { u"Calc", 4, u" --calc" },
+    { u"Draw", 6, u" --draw" },       { u"Impress", 8, u" --impress" },
+    { u"Base", 12, u" --base" },      { u"Math", 13, u" --math" },
+    { u"Startcenter", 1, u"" },
+};
+
+bool SetStringProperty(IPropertyStore* pps, const PROPERTYKEY& rKey, const OUString& rValue)
+{
+    PROPVARIANT pv;
+    HRESULT hr;
+    if (rValue.isEmpty())
+    {
+        PropVariantInit(&pv);
+        hr = S_OK;
+    }
+    else
+        hr = InitPropVariantFromString(o3tl::toW(rValue.getStr()), &pv);
+    if (SUCCEEDED(hr))
+    {
+        hr = pps->SetValue(rKey, pv);
+        PropVariantClear(&pv);
+    }
+    return SUCCEEDED(hr);
+}
+}
+
 void WinSalFrame::SetApplicationID( const OUString &rApplicationID )
 {
     // http://msdn.microsoft.com/en-us/library/windows/desktop/dd378430(v=vs.85).aspx
@@ -1755,21 +1795,36 @@ void WinSalFrame::SetApplicationID( const OUString &rApplicationID )
     HRESULT hr = SHGetPropertyStoreForWindow(mhWnd, IID_PPV_ARGS(&pps));
     if (SUCCEEDED(hr))
     {
-        PROPVARIANT pv;
+        // An empty ID removes every property below from the window, if present.
+        OUString aCommand, aDisplayName, aIcon;
         if (!rApplicationID.isEmpty())
         {
-            hr = InitPropVariantFromString(o3tl::toW(rApplicationID.getStr()), &pv);
             mbPropertiesStored = true;
+            std::u16string_view aSuffix
+                = std::u16string_view(rApplicationID).substr(rApplicationID.lastIndexOf('.') + 1);
+            for (const ModuleRelaunch& rModule : aModuleRelaunch)
+            {
+                if (rModule.aSuffix != aSuffix)
+                    continue;
+                // soffice.bin runs from program\, next to soffice.exe which holds the icons.
+                wchar_t aPath[MAX_PATH];
+                DWORD nLen = GetModuleFileNameW(nullptr, aPath, MAX_PATH);
+                if (nLen == 0 || nLen == MAX_PATH)
+                    break;
+                OUString aBin(o3tl::toU(aPath), nLen);
+                OUString aExe = aBin.copy(0, aBin.lastIndexOf('\\') + 1) + "soffice.exe";
+                aCommand = "\"" + aExe + "\"" + rModule.aSwitch;
+                aDisplayName = OUString::Concat(u"OfficeLabs ") + rModule.aSuffix;
+                aIcon = aExe + ",-" + OUString::number(rModule.nIconResId);
+                break;
+            }
         }
-        else
-            // if rApplicationID we remove the property from the window, if present
-            PropVariantInit(&pv);
 
-        if (SUCCEEDED(hr))
-        {
-            hr = pps->SetValue(PKEY_AppUserModel_ID, pv);
-            PropVariantClear(&pv);
-        }
+        // The shell ignores the relaunch properties unless all three are set.
+        SetStringProperty(pps, PKEY_AppUserModel_RelaunchCommand, aCommand);
+        SetStringProperty(pps, PKEY_AppUserModel_RelaunchDisplayNameResource, aDisplayName);
+        SetStringProperty(pps, PKEY_AppUserModel_RelaunchIconResource, aIcon);
+        SetStringProperty(pps, PKEY_AppUserModel_ID, rApplicationID);
         pps->Release();
     }
 }
