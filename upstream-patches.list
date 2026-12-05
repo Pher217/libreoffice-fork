@@ -147,6 +147,15 @@ vcl/win/window/salframe.cxx
 svtools/source/control/ruler.cxx
 svx/source/tbxctrls/StylesPreviewWindow.cxx
 
+## --- UNO acceptor: per-user pipe, not TCP 2002 (project#360) ----------------------
+# Setup.xcu sets the default acceptor the agent connects to. The two osl pipe files
+# harden every per-user pipe: unix makes the socket 0600 regardless of umask; Windows
+# refuses to join a squatter's pipe (FILE_FLAG_FIRST_PIPE_INSTANCE), rejects remote
+# clients, and connects at SECURITY_IDENTIFICATION. Keep all three on a refresh.
+officecfg/registry/data/org/openoffice/Setup.xcu
+sal/osl/unx/pipe.cxx
+sal/osl/w32/pipe.cxx
+
 ## --- App startup -----------------------------------------------------------------
 desktop/source/app/app.cxx
 desktop/source/app/appinit.cxx
