@@ -70,8 +70,35 @@ OFFICELABS_DLLPUBLIC std::vector<std::string> buildEnv(const std::map<std::strin
 
 namespace BundledAgent {
 
+/// What ensureStarted() decided about :8766 (project#449). Unknown until it has run.
+enum class State
+{
+    Unknown, ///< no decision yet, or no bundled agent and no dev opt-in
+    Spawn,   ///< we spawned our own agent
+    Reuse,   ///< this user's pipe agent, or the explicit dev opt-in
+    Blocked, ///< something else holds the port, or the spawn failed
+};
+
 /// Once per process; no-op unless running from a bundle that ships the agent.
+/// Publishes its decision, which isAgentTrusted() reads. A dev instdir (no
+/// officelabs-services) is Reuse only when OFFICELABS_DEV_AGENT=1, Blocked otherwise.
 OFFICELABS_DLLPUBLIC void ensureStarted();
+
+/// Whether the host may send the session token or document text to :8766. On macOS
+/// only after a Spawn or Reuse decision; Unknown and Blocked are false. Off macOS
+/// always true: the launcher decides there before soffice starts (project#452).
+OFFICELABS_DLLPUBLIC bool isAgentTrusted();
+
+/// Whether rUrl (scheme://authority...) names port 8766, the agent's port, whatever the
+/// host: a name that resolves to loopback reaches the same listener as 127.0.0.1.
+OFFICELABS_DLLPUBLIC bool isAgentPortUrl(std::string_view rUrl);
+
+/// Whether a WebView request to rUrl must be cancelled: it is for the agent port and
+/// the agent is not trusted.
+OFFICELABS_DLLPUBLIC bool refusesRequestTo(std::string_view rUrl);
+
+/// TEST ONLY: overrides the published decision. Production code never calls this.
+OFFICELABS_DLLPUBLIC void setStateForTesting(State eState);
 
 /// Stops the agent only if ensureStarted() spawned it. Idempotent.
 OFFICELABS_DLLPUBLIC void stop();

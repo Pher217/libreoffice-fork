@@ -373,7 +373,175 @@ public:
     CPPUNIT_TEST_SUITE_END();
 };
 
+/// The decision ensureStarted() publishes, and what the host and the CEF views may
+/// send while it stands (project#449). Each test starts and ends at Unknown.
+class AgentTrustTest : public CppUnit::TestFixture
+{
+public:
+    void setUp() override { BundledAgent::setStateForTesting(BundledAgent::State::Unknown); }
+    void tearDown() override { BundledAgent::setStateForTesting(BundledAgent::State::Unknown); }
+
+#ifdef MACOSX
+    // GIVEN ensureStarted spawned our own agent WHEN trust is asked THEN trusted.
+    void testSpawnTrusted()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
+        CPPUNIT_ASSERT(BundledAgent::isAgentTrusted());
+    }
+
+    // GIVEN ensureStarted reused this user's pipe agent WHEN trust is asked THEN trusted.
+    void testReuseTrusted()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Reuse);
+        CPPUNIT_ASSERT(BundledAgent::isAgentTrusted());
+    }
+
+    // GIVEN no decision yet WHEN trust is asked THEN untrusted (fail closed).
+    void testUnknownUntrusted()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentTrusted());
+    }
+
+    // GIVEN :8766 is held by something else WHEN trust is asked THEN untrusted.
+    void testBlockedUntrusted()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        CPPUNIT_ASSERT(!BundledAgent::isAgentTrusted());
+    }
+
+    // GIVEN Blocked WHEN a WebView requests the agent THEN the request is refused.
+    void testBlockedRefusesAgentRequest()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        CPPUNIT_ASSERT(BundledAgent::refusesRequestTo("http://localhost:8766/auth/status"));
+    }
+
+    // GIVEN Unknown WHEN a WebView requests the agent THEN the request is refused.
+    void testUnknownRefusesAgentRequest()
+    {
+        CPPUNIT_ASSERT(BundledAgent::refusesRequestTo("http://127.0.0.1:8766/health"));
+    }
+
+    // GIVEN Reuse WHEN a WebView requests the agent THEN the request may proceed.
+    void testReuseAllowsAgentRequest()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Reuse);
+        CPPUNIT_ASSERT(!BundledAgent::refusesRequestTo("http://127.0.0.1:8766/health"));
+    }
+
+    // GIVEN Blocked WHEN a WebView requests the cloud THEN that request may proceed.
+    void testBlockedAllowsOtherRequest()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        CPPUNIT_ASSERT(!BundledAgent::refusesRequestTo("https://api.officelabs.tech/api/me"));
+    }
+#else
+    // GIVEN Blocked off macOS, where the launcher gates (project#452) WHEN trust is
+    // asked THEN trusted.
+    void testTrustedOffMac()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        CPPUNIT_ASSERT(BundledAgent::isAgentTrusted());
+    }
+#endif
+
+    // GIVEN the agent on 127.0.0.1 WHEN classified THEN it is the agent port.
+    void testAgentUrlIpv4()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://127.0.0.1:8766/auth/status"));
+    }
+
+    // GIVEN the agent addressed as localhost WHEN classified THEN it is the agent port.
+    void testAgentUrlLocalhost()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://localhost:8766/models"));
+    }
+
+    // GIVEN the agent addressed over IPv6 loopback WHEN classified THEN it is the agent port.
+    void testAgentUrlIpv6()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://[::1]:8766/health"));
+    }
+
+    // GIVEN a name that resolves to loopback WHEN classified THEN it is the agent port:
+    // the port decides, because names that resolve to 127.0.0.1 cannot be listed.
+    void testAgentUrlAnyHostName()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://agent.localhost:8766/"));
+    }
+
+    // GIVEN a WebSocket to the agent WHEN classified THEN it is the agent port.
+    void testAgentUrlWebSocket()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("ws://127.0.0.1:8766/ws"));
+    }
+
+    // GIVEN no path after the port WHEN classified THEN it is the agent port.
+    void testAgentUrlNoPath()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://127.0.0.1:8766"));
+    }
+
+    // GIVEN the Vite dev server WHEN classified THEN it is not the agent port.
+    void testDevServerUrlNotAgent()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl("http://localhost:5173/index.html"));
+    }
+
+    // GIVEN loopback with the scheme's default port WHEN classified THEN not the agent port.
+    void testDefaultPortNotAgent()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl("http://127.0.0.1/health"));
+    }
+
+    // GIVEN a port that only starts with 8766 WHEN classified THEN not the agent port.
+    void testLongerPortNotAgent()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl("http://127.0.0.1:87660/"));
+    }
+
+    // GIVEN :8766 only in the path WHEN classified THEN not the agent port.
+    void testPortInPathNotAgent()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl("https://api.officelabs.tech/x:8766"));
+    }
+
+    // GIVEN the bundled UI file WHEN classified THEN not the agent port.
+    void testFileUrlNotAgent()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl(
+            "file:///Applications/OfficeLabs.app/Contents/program/officelabs-ui/index.html"));
+    }
+
+    CPPUNIT_TEST_SUITE(AgentTrustTest);
+#ifdef MACOSX
+    CPPUNIT_TEST(testSpawnTrusted);
+    CPPUNIT_TEST(testReuseTrusted);
+    CPPUNIT_TEST(testUnknownUntrusted);
+    CPPUNIT_TEST(testBlockedUntrusted);
+    CPPUNIT_TEST(testBlockedRefusesAgentRequest);
+    CPPUNIT_TEST(testUnknownRefusesAgentRequest);
+    CPPUNIT_TEST(testReuseAllowsAgentRequest);
+    CPPUNIT_TEST(testBlockedAllowsOtherRequest);
+#else
+    CPPUNIT_TEST(testTrustedOffMac);
+#endif
+    CPPUNIT_TEST(testAgentUrlIpv4);
+    CPPUNIT_TEST(testAgentUrlLocalhost);
+    CPPUNIT_TEST(testAgentUrlIpv6);
+    CPPUNIT_TEST(testAgentUrlAnyHostName);
+    CPPUNIT_TEST(testAgentUrlWebSocket);
+    CPPUNIT_TEST(testAgentUrlNoPath);
+    CPPUNIT_TEST(testDevServerUrlNotAgent);
+    CPPUNIT_TEST(testDefaultPortNotAgent);
+    CPPUNIT_TEST(testLongerPortNotAgent);
+    CPPUNIT_TEST(testPortInPathNotAgent);
+    CPPUNIT_TEST(testFileUrlNotAgent);
+    CPPUNIT_TEST_SUITE_END();
+};
+
 CPPUNIT_TEST_SUITE_REGISTRATION(BundledAgentTest);
+CPPUNIT_TEST_SUITE_REGISTRATION(AgentTrustTest);
 }
 
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */

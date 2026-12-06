@@ -1,6 +1,7 @@
 /* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 
 #include <officelabs/AgentHttp.hxx>
+#include <officelabs/BundledAgent.hxx>
 
 // curl/curl.h reaches <winsock2.h>/<windows.h> on Windows, and windows.h still
 // defines the legacy Yield() macro. Left alone it erases the declaration of
@@ -78,6 +79,17 @@ AgentResponse httpRequest(const OString& rMethod, const OString& rPath, const OS
                           const OString& rInstallProof,
                           const std::vector<AgentHttpHeader>& rExtraHeaders)
 {
+    // Whatever holds :8766 when BundledAgent did not Spawn or Reuse may be another
+    // user's agent or a squatter: send it nothing, not even a connect (project#449).
+    if (!BundledAgent::isAgentTrusted())
+    {
+        static std::once_flag aWarnOnce;
+        std::call_once(aWarnOnce, [] {
+            SAL_WARN("officelabs.agent", "the agent is not trusted: refusing agent HTTP");
+        });
+        return AgentResponse();
+    }
+
     ensureCurlGlobalInit();
 
     AgentResponse aResult;

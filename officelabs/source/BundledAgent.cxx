@@ -7,6 +7,7 @@
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
@@ -188,11 +189,15 @@ std::vector<std::string> buildEnv(const std::map<std::string, std::string>& cfg)
 
 namespace BundledAgent {
 
+namespace {
+const std::uint16_t AGENT_PORT = 8766;
+std::atomic<State> g_eState{ State::Unknown };
+}
+
 #ifdef MACOSX
 
 namespace {
 
-const std::uint16_t AGENT_PORT = 8766;
 pid_t g_nSpawnedPid = 0;
 std::mutex g_aMutex;
 std::once_flag g_aOnce;
@@ -332,7 +337,27 @@ void doStart()
     const std::string python = services + "/python/bin/python3";
     const std::string agentDir = services + "/agent";
     if (!fileExists(python))
+    {
+        // A dev instdir ships no agent; the launcher script starts one. Nothing here
+        // checked who holds :8766, so trusting it takes an explicit opt-in: a missing
+        // services dir alone must not, or a packaged app with a broken bundle would
+        // send the session token to whatever listens there (project#449).
+        const char* pDev = std::getenv("OFFICELABS_DEV_AGENT");
+        if (pDev && std::string_view(pDev) == "1")
+        {
+            SAL_WARN("officelabs.agent", "no bundled agent; OFFICELABS_DEV_AGENT=1, trusting :"
+                                             << AGENT_PORT << " without an owner check");
+            g_eState.store(State::Reuse);
+        }
+        else
+        {
+            SAL_WARN("officelabs.agent", "no bundled agent and OFFICELABS_DEV_AGENT is not 1: "
+                                         "the host will not talk to :"
+                                             << AGENT_PORT);
+            g_eState.store(State::Blocked);
+        }
         return;
+    }
 
     const char* pHome = std::getenv("HOME");
     const std::string home = pHome ? pHome : "";
@@ -356,12 +381,14 @@ void doStart()
     if (eDecision == PortDecision::Reuse)
     {
         SAL_INFO("officelabs.agent", "agent already healthy on :" << AGENT_PORT << ", reusing");
+        g_eState.store(State::Reuse);
         return;
     }
     if (eDecision == PortDecision::Blocked)
     {
         SAL_WARN("officelabs.agent",
                  "port " << AGENT_PORT << " is held by a process that is not the OfficeLabs agent");
+        g_eState.store(State::Blocked);
         return;
     }
 
@@ -397,10 +424,12 @@ void doStart()
     if (rc != 0)
     {
         SAL_WARN("officelabs.agent", "posix_spawn failed: " << rc);
+        g_eState.store(State::Blocked);
         return;
     }
     std::lock_guard<std::mutex> lock(g_aMutex);
     g_nSpawnedPid = pid;
+    g_eState.store(State::Spawn);
     SAL_INFO("officelabs.agent", "spawned bundled agent pid " << pid);
 }
 
@@ -441,6 +470,48 @@ void ensureStarted() {}
 void stop() {}
 
 #endif
+
+bool isAgentTrusted()
+{
+#ifdef MACOSX
+    const State eState = g_eState.load();
+    return eState == State::Spawn || eState == State::Reuse;
+#else
+    return true;
+#endif
+}
+
+bool isAgentPortUrl(std::string_view rUrl)
+{
+    const auto nScheme = rUrl.find("://");
+    if (nScheme == std::string_view::npos)
+        return false;
+    std::string_view aAuthority = rUrl.substr(nScheme + 3);
+    aAuthority = aAuthority.substr(0, aAuthority.find_first_of("/?#"));
+    if (const auto nAt = aAuthority.rfind('@'); nAt != std::string_view::npos)
+        aAuthority.remove_prefix(nAt + 1);
+    // An IPv6 literal carries colons of its own; the port follows the ']'.
+    const auto nBracket = aAuthority.rfind(']');
+    const auto nColon = aAuthority.rfind(':');
+    if (nColon == std::string_view::npos
+        || (nBracket != std::string_view::npos && nColon < nBracket))
+        return false;
+    const std::string_view aPort = aAuthority.substr(nColon + 1);
+    if (aPort.empty() || aPort.size() > 5)
+        return false;
+    unsigned nPort = 0;
+    for (const char c : aPort)
+    {
+        if (c < '0' || c > '9')
+            return false;
+        nPort = nPort * 10 + static_cast<unsigned>(c - '0');
+    }
+    return nPort == AGENT_PORT;
+}
+
+bool refusesRequestTo(std::string_view rUrl) { return isAgentPortUrl(rUrl) && !isAgentTrusted(); }
+
+void setStateForTesting(State eState) { g_eState.store(eState); }
 
 } // namespace BundledAgent
 
