@@ -33,6 +33,8 @@ using AgentHttpHeader = std::pair<OString, OString>;
 
 /// Where the agent listens, built from a PORT only -- never a full URL. See
 /// AgentHttp.cxx for why a URL was rejected.
+/// The agent port: OFFICELABS_AGENT_PORT when valid, else 8766.
+OFFICELABS_DLLPUBLIC sal_uInt16 agentPort();
 OFFICELABS_DLLPUBLIC OString agentBase();
 
 /// One loopback request to the agent.

@@ -29,8 +29,13 @@
 #include <osl/thread.hxx>
 
 #include <osl/pipe.hxx>
+#include <osl/security.hxx>
 
 #include <string.h>
+#if defined UNX
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using namespace osl;
 
@@ -335,9 +340,38 @@ namespace osl_Pipe
                                         !bRes );
             }
 
+#if defined UNX
+        /* GIVEN a umask that leaves group write open (002)
+           WHEN a per-user pipe (one with a security handle) is created
+           THEN its socket is owner-only, 0600, so no other account can connect
+           (OfficeLabs project#360: the UNO acceptor is such a pipe). */
+        void create_named_security_socket_is_owner_only( )
+            {
+                const OUString aName = test::uniquePipeName(aTestPipeName);
+                OUString aIdent;
+                CPPUNIT_ASSERT( Security().getUserIdent( aIdent ) );
+                const OString aPath
+                    = OString( access( "/tmp", W_OK ) == 0 ? "/tmp" : "/var/tmp" )
+                      + "/OSL_PIPE_" + OUStringToOString( aIdent, RTL_TEXTENCODING_UTF8 ) + "_"
+                      + OUStringToOString( aName, RTL_TEXTENCODING_UTF8 );
+
+                const mode_t nOldMask = umask( 002 );
+                ::osl::Pipe aPipe( aName, osl_Pipe_CREATE, Security() );
+                umask( nOldMask );
+                CPPUNIT_ASSERT( aPipe.is() );
+
+                struct stat aStat;
+                CPPUNIT_ASSERT_EQUAL( 0, lstat( aPath.getStr(), &aStat ) );
+                CPPUNIT_ASSERT_EQUAL( mode_t( 0600 ), mode_t( aStat.st_mode & 07777 ) );
+            }
+#endif
+
         CPPUNIT_TEST_SUITE( create );
         CPPUNIT_TEST( create_named_security_001 );
         CPPUNIT_TEST( create_named_security_002 );
+#if defined UNX
+        CPPUNIT_TEST( create_named_security_socket_is_owner_only );
+#endif
         CPPUNIT_TEST( create_named_001 );
         CPPUNIT_TEST( create_named_002 );
         CPPUNIT_TEST( create_named_003 );

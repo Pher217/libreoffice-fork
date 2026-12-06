@@ -10,6 +10,7 @@
 #include <officelabs/InlineCompletionController.hxx>
 #include <officelabs/AgentHttp.hxx>
 #include <officelabs/AgentIdentity.hxx>
+#include <officelabs/BundledAgent.hxx>
 #include <officelabs/InlineCompletionEligibility.hxx>
 
 #include <com/sun/star/awt/KeyModifier.hpp>
@@ -38,6 +39,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <mutex>
 #include <sstream>
 #include <string_view>
 #include <thread>
@@ -70,6 +72,15 @@ void runOnVclThread(void* pData, void*)
 InlineCompletionController::Fetcher InlineCompletionController::agentFetcher()
 {
     return [](const OString& rJsonBody) -> FetchResult {
+        // The body is document text: never toward an untrusted :8766 (project#449).
+        if (!BundledAgent::isAgentTrustedOn(agentPort()))
+        {
+            static std::once_flag aWarnOnce;
+            std::call_once(aWarnOnce, [] {
+                SAL_WARN("officelabs.agent", "the agent is not trusted: no inline completion");
+            });
+            return {};
+        }
         const AgentResponse aResp = httpRequest(
             "POST", "/completions/", rJsonBody,
             COMPLETION_TIMEOUT_SECONDS, readSessionToken(), OString(),

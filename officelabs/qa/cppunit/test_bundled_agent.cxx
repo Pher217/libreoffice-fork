@@ -14,6 +14,19 @@
 #include <officelabs/BundledAgent.hxx>
 
 #include <algorithm>
+#include <chrono>
+
+#ifdef MACOSX
+#include <string>
+#include <thread>
+
+#include <arpa/inet.h>
+#include <libproc.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 using namespace officelabs;
 
@@ -23,6 +36,71 @@ bool has(const std::vector<std::string>& v, const std::string& s)
 {
     return std::find(v.begin(), v.end(), s) != v.end();
 }
+
+#ifdef MACOSX
+/// A TCP socket bound to nAddr on an ephemeral port; listening when bListen.
+/// Returns the fd and stores the port in rPort.
+int openSocket(bool bListen, std::uint16_t& rPort, in_addr_t nAddr = INADDR_LOOPBACK)
+{
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CPPUNIT_ASSERT(fd >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(nAddr);
+    CPPUNIT_ASSERT_EQUAL(0, ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr));
+    if (bListen)
+        CPPUNIT_ASSERT_EQUAL(0, ::listen(fd, 1));
+    socklen_t len = sizeof addr;
+    CPPUNIT_ASSERT_EQUAL(0, ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len));
+    rPort = ntohs(addr.sin_port);
+    return fd;
+}
+
+/// Answers one HTTP request on the listening fd with 200 and body, then closes the
+/// connection. Like the agent's LoopbackHostMiddleware, it answers 421 unless the
+/// Host names 127.0.0.1 with this port. Gives up after 5 s without a client, so a
+/// check that never connects cannot hang the test.
+void serveOneHealth(int nListenFd, std::uint16_t nPort, std::string aBody)
+{
+    pollfd aPoll{ nListenFd, POLLIN, 0 };
+    if (::poll(&aPoll, 1, 5000) != 1)
+        return;
+    const int fd = ::accept(nListenFd, nullptr, nullptr);
+    if (fd < 0)
+        return;
+    std::string aRequest;
+    char buf[512];
+    ssize_t n;
+    while (aRequest.find("\r\n\r\n") == std::string::npos
+           && (n = ::recv(fd, buf, sizeof buf, 0)) > 0)
+        aRequest.append(buf, static_cast<std::size_t>(n));
+    const bool bHostOk
+        = aRequest.find("\r\nHost: 127.0.0.1:" + std::to_string(nPort) + "\r\n")
+          != std::string::npos;
+    const std::string aResponse
+        = bHostOk ? "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n" + aBody
+                  : std::string("HTTP/1.0 421 Misdirected Request\r\n\r\n");
+    ::send(fd, aResponse.data(), aResponse.size(), 0);
+    ::close(fd);
+}
+
+/// isReusableOfficeLabsAgent against a listener of this process on 127.0.0.1 that
+/// serves aBody as /health once.
+bool reusableWithHealth(const std::string& aBody)
+{
+    std::uint16_t nPort = 0;
+    const int fd = openSocket(true, nPort);
+    std::thread aServer(serveOneHealth, fd, nPort, aBody);
+    const bool bReusable = BundledAgent::isReusableOfficeLabsAgent(nPort);
+    aServer.join();
+    ::close(fd);
+    return bReusable;
+}
+#endif
+
+// What the agent's /health returns (officelabs-agent#816), trimmed to the fields that matter.
+constexpr std::string_view HEALTH_OWN_PIPE
+    = R"({"status":"healthy","uid":"501","uno_transport":"pipe","uno":{"pipe":"officelabs"}})";
 
 class BundledAgentTest : public CppUnit::TestFixture
 {
@@ -122,6 +200,147 @@ public:
                              })));
     }
 
+    // GIVEN /health from a healthy pipe agent reporting this user's uid
+    // WHEN checked for reuse THEN it is reusable (project#360).
+    void testHealthOwnPipeAgentReusable()
+    {
+        CPPUNIT_ASSERT(isReusableAgentHealth(HEALTH_OWN_PIPE, "501"));
+    }
+
+    // GIVEN /health from another user's agent WHEN checked THEN not reusable.
+    void testHealthOtherUserRefused()
+    {
+        CPPUNIT_ASSERT(!isReusableAgentHealth(HEALTH_OWN_PIPE, "502"));
+    }
+
+    // GIVEN a uid that only shares a prefix with ours WHEN checked THEN not reusable:
+    // the comparison is the whole string.
+    void testHealthUidPrefixRefused()
+    {
+        CPPUNIT_ASSERT(!isReusableAgentHealth(HEALTH_OWN_PIPE, "50"));
+    }
+
+    // GIVEN /health from a pre-#360 agent (no uid, no transport) WHEN checked
+    // THEN not reusable.
+    void testHealthOldTcpAgentRefused()
+    {
+        CPPUNIT_ASSERT(!isReusableAgentHealth(R"({"status":"healthy","uno":{"status":"dead"}})",
+                                              "501"));
+    }
+
+    // GIVEN an agent that could not read its own identity (uid null) WHEN checked
+    // THEN not reusable.
+    void testHealthNullUidRefused()
+    {
+        CPPUNIT_ASSERT(!isReusableAgentHealth(
+            R"({"status":"healthy","uid":null,"uno_transport":"pipe"})", "501"));
+    }
+
+    // GIVEN an agent on a transport other than the pipe WHEN checked THEN not reusable.
+    void testHealthOtherTransportRefused()
+    {
+        CPPUNIT_ASSERT(!isReusableAgentHealth(
+            R"({"status":"healthy","uid":"501","uno_transport":"socket"})", "501"));
+    }
+
+    // GIVEN a status other than healthy WHEN checked THEN not reusable.
+    void testHealthUnhealthyRefused()
+    {
+        CPPUNIT_ASSERT(!isReusableAgentHealth(
+            R"({"status":"degraded","uid":"501","uno_transport":"pipe"})", "501"));
+    }
+
+    // GIVEN the uid only inside a nested object WHEN checked THEN not reusable:
+    // only the top-level field counts.
+    void testHealthNestedUidRefused()
+    {
+        CPPUNIT_ASSERT(!isReusableAgentHealth(
+            R"({"status":"healthy","uno_transport":"pipe","uno":{"uid":"501"}})", "501"));
+    }
+
+    // GIVEN a body that is not JSON (it merely contains the words) WHEN checked
+    // THEN not reusable.
+    void testHealthNotJsonRefused()
+    {
+        CPPUNIT_ASSERT(!isReusableAgentHealth("healthy uid 501 pipe", "501"));
+    }
+
+    // GIVEN an empty own identity WHEN checked against a body with an empty uid
+    // THEN not reusable: an unknown identity never matches.
+    void testHealthEmptyIdentityRefused()
+    {
+        CPPUNIT_ASSERT(!isReusableAgentHealth(
+            R"({"status":"healthy","uid":"","uno_transport":"pipe"})", ""));
+    }
+
+#ifdef MACOSX
+    // GIVEN this process listening on a loopback port WHEN asked whether our uid
+    // owns that listener THEN yes (project#360, Fable D7).
+    void testListenerOwnedBySelf()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort);
+        const bool bOwned = isListenerOwnedBy(nPort, ::getuid());
+        ::close(fd);
+        CPPUNIT_ASSERT(bOwned);
+    }
+
+    // GIVEN this process listening on a loopback port, and uid 0, which owns running
+    // processes (launchd) but not this listener WHEN asked whether uid 0 owns it
+    // THEN no. A uid with no processes would pass without ever reaching the socket
+    // scan.
+    void testListenerNotOwnedByOtherUid()
+    {
+        CPPUNIT_ASSERT(::getuid() != 0);
+        CPPUNIT_ASSERT(::proc_listpids(PROC_UID_ONLY, 0, nullptr, 0) > 0);
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort);
+        const bool bOwned = isListenerOwnedBy(nPort, 0);
+        ::close(fd);
+        CPPUNIT_ASSERT(!bOwned);
+    }
+
+    // GIVEN a socket bound to a port but not listening WHEN asked THEN no listener.
+    void testBoundNotListeningIsNotOwnedListener()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(false, nPort);
+        const bool bOwned = isListenerOwnedBy(nPort, ::getuid());
+        ::close(fd);
+        CPPUNIT_ASSERT(!bOwned);
+    }
+
+    // GIVEN this process listening on the wildcard address WHEN asked whether our
+    // uid owns a 127.0.0.1 listener THEN no: the bundled agent binds 127.0.0.1, and
+    // a wildcard bind can be shared with another uid through SO_REUSEPORT.
+    void testWildcardListenerRefused()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort, INADDR_ANY);
+        const bool bOwned = isListenerOwnedBy(nPort, ::getuid());
+        ::close(fd);
+        CPPUNIT_ASSERT(!bOwned);
+    }
+
+    // GIVEN our own loopback listener whose /health is a healthy agent of this uid on
+    // a transport other than the pipe WHEN asked whether it is reusable THEN no.
+    void testReusableAgentNonPipeHealthRefused()
+    {
+        const std::string aUid = std::to_string(::getuid());
+        CPPUNIT_ASSERT(!reusableWithHealth(R"({"status":"healthy","uid":")" + aUid
+                                           + R"(","uno_transport":"socket"})"));
+    }
+
+    // GIVEN our own loopback listener whose /health is this uid's healthy pipe agent
+    // WHEN asked whether it is reusable THEN yes.
+    void testReusableAgentOwnPipeHealthAccepted()
+    {
+        const std::string aUid = std::to_string(::getuid());
+        CPPUNIT_ASSERT(reusableWithHealth(R"({"status":"healthy","uid":")" + aUid
+                                          + R"(","uno_transport":"pipe"})"));
+    }
+#endif
+
     CPPUNIT_TEST_SUITE(BundledAgentTest);
     CPPUNIT_TEST(testParseLaterWins);
     CPPUNIT_TEST(testParseSkipsCommentsAndBlanks);
@@ -134,10 +353,251 @@ public:
     CPPUNIT_TEST(testDecideForeignBlocked);
     CPPUNIT_TEST(testEnvDefaults);
     CPPUNIT_TEST(testEnvConfigOverrides);
+    CPPUNIT_TEST(testHealthOwnPipeAgentReusable);
+    CPPUNIT_TEST(testHealthOtherUserRefused);
+    CPPUNIT_TEST(testHealthUidPrefixRefused);
+    CPPUNIT_TEST(testHealthOldTcpAgentRefused);
+    CPPUNIT_TEST(testHealthNullUidRefused);
+    CPPUNIT_TEST(testHealthOtherTransportRefused);
+    CPPUNIT_TEST(testHealthUnhealthyRefused);
+    CPPUNIT_TEST(testHealthNestedUidRefused);
+    CPPUNIT_TEST(testHealthNotJsonRefused);
+    CPPUNIT_TEST(testHealthEmptyIdentityRefused);
+#ifdef MACOSX
+    CPPUNIT_TEST(testListenerOwnedBySelf);
+    CPPUNIT_TEST(testListenerNotOwnedByOtherUid);
+    CPPUNIT_TEST(testBoundNotListeningIsNotOwnedListener);
+    CPPUNIT_TEST(testWildcardListenerRefused);
+    CPPUNIT_TEST(testReusableAgentNonPipeHealthRefused);
+    CPPUNIT_TEST(testReusableAgentOwnPipeHealthAccepted);
+#endif
+    CPPUNIT_TEST_SUITE_END();
+};
+
+/// The decision ensureStarted() publishes, and what the host and the CEF views may
+/// send while it stands (project#449). Each test starts and ends at Unknown.
+class AgentTrustTest : public CppUnit::TestFixture
+{
+public:
+    void setUp() override { BundledAgent::setStateForTesting(BundledAgent::State::Unknown); }
+    void tearDown() override { BundledAgent::setStateForTesting(BundledAgent::State::Unknown); }
+
+#ifdef MACOSX
+    // GIVEN ensureStarted spawned our own agent AND this uid holds the 127.0.0.1
+    // listener WHEN trust is asked THEN trusted.
+    void testSpawnOwnListenerTrusted()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort);
+        BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        ::close(fd);
+        CPPUNIT_ASSERT(bTrusted);
+    }
+
+    // GIVEN Reuse AND this uid holds the 127.0.0.1 listener WHEN trust is asked
+    // THEN trusted.
+    void testReuseOwnListenerTrusted()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort);
+        BundledAgent::setStateForTesting(BundledAgent::State::Reuse);
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        ::close(fd);
+        CPPUNIT_ASSERT(bTrusted);
+    }
+
+    // GIVEN Spawn but no listener of this uid on the port (our agent lost the bind to
+    // a squatter, or has not bound yet) WHEN trust is asked THEN untrusted.
+    void testSpawnWithoutOwnListenerUntrusted()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(false, nPort);
+        BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        ::close(fd);
+        CPPUNIT_ASSERT(!bTrusted);
+    }
+
+    // GIVEN Reuse and this uid's listener on the wildcard address WHEN trust is asked
+    // THEN untrusted (another uid may share a wildcard bind).
+    void testReuseWildcardListenerUntrusted()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort, INADDR_ANY);
+        BundledAgent::setStateForTesting(BundledAgent::State::Reuse);
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        ::close(fd);
+        CPPUNIT_ASSERT(!bTrusted);
+    }
+
+    // GIVEN Spawn was trusted on a port AND our listener then went away WHEN trust is
+    // asked again after the 1 s cache THEN untrusted.
+    void testTrustLapsesWhenListenerGoes()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort);
+        BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
+        CPPUNIT_ASSERT(BundledAgent::isAgentTrustedOn(nPort));
+        ::close(fd);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        CPPUNIT_ASSERT(!BundledAgent::isAgentTrustedOn(nPort));
+    }
+
+    // GIVEN Blocked AND this uid holds the listener WHEN trust is asked THEN untrusted:
+    // the decision overrides ownership.
+    void testBlockedOwnListenerUntrusted()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort);
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        ::close(fd);
+        CPPUNIT_ASSERT(!bTrusted);
+    }
+
+    // GIVEN no decision yet WHEN trust is asked THEN untrusted (fail closed).
+    void testUnknownUntrusted()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentTrusted());
+    }
+
+    // GIVEN :8766 is held by something else WHEN trust is asked THEN untrusted.
+    void testBlockedUntrusted()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        CPPUNIT_ASSERT(!BundledAgent::isAgentTrusted());
+    }
+
+    // GIVEN Blocked WHEN a WebView requests the agent THEN the request is refused.
+    void testBlockedRefusesAgentRequest()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        CPPUNIT_ASSERT(BundledAgent::refusesRequestTo("http://localhost:8766/auth/status"));
+    }
+
+    // GIVEN Unknown WHEN a WebView requests the agent THEN the request is refused.
+    void testUnknownRefusesAgentRequest()
+    {
+        CPPUNIT_ASSERT(BundledAgent::refusesRequestTo("http://127.0.0.1:8766/health"));
+    }
+
+    // GIVEN Blocked WHEN a WebView requests the cloud THEN that request may proceed.
+    void testBlockedAllowsOtherRequest()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        CPPUNIT_ASSERT(!BundledAgent::refusesRequestTo("https://api.officelabs.tech/api/me"));
+    }
+#else
+    // GIVEN Blocked off macOS, where the launcher gates (project#452) WHEN trust is
+    // asked THEN trusted.
+    void testTrustedOffMac()
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        CPPUNIT_ASSERT(BundledAgent::isAgentTrusted());
+    }
+#endif
+
+    // GIVEN the agent on 127.0.0.1 WHEN classified THEN it is the agent port.
+    void testAgentUrlIpv4()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://127.0.0.1:8766/auth/status"));
+    }
+
+    // GIVEN the agent addressed as localhost WHEN classified THEN it is the agent port.
+    void testAgentUrlLocalhost()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://localhost:8766/models"));
+    }
+
+    // GIVEN the agent addressed over IPv6 loopback WHEN classified THEN it is the agent port.
+    void testAgentUrlIpv6()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://[::1]:8766/health"));
+    }
+
+    // GIVEN a name that resolves to loopback WHEN classified THEN it is the agent port:
+    // the port decides, because names that resolve to 127.0.0.1 cannot be listed.
+    void testAgentUrlAnyHostName()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://agent.localhost:8766/"));
+    }
+
+    // GIVEN a WebSocket to the agent WHEN classified THEN it is the agent port.
+    void testAgentUrlWebSocket()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("ws://127.0.0.1:8766/ws"));
+    }
+
+    // GIVEN no path after the port WHEN classified THEN it is the agent port.
+    void testAgentUrlNoPath()
+    {
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://127.0.0.1:8766"));
+    }
+
+    // GIVEN the Vite dev server WHEN classified THEN it is not the agent port.
+    void testDevServerUrlNotAgent()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl("http://localhost:5173/index.html"));
+    }
+
+    // GIVEN loopback with the scheme's default port WHEN classified THEN not the agent port.
+    void testDefaultPortNotAgent()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl("http://127.0.0.1/health"));
+    }
+
+    // GIVEN a port that only starts with 8766 WHEN classified THEN not the agent port.
+    void testLongerPortNotAgent()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl("http://127.0.0.1:87660/"));
+    }
+
+    // GIVEN :8766 only in the path WHEN classified THEN not the agent port.
+    void testPortInPathNotAgent()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl("https://api.officelabs.tech/x:8766"));
+    }
+
+    // GIVEN the bundled UI file WHEN classified THEN not the agent port.
+    void testFileUrlNotAgent()
+    {
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl(
+            "file:///Applications/OfficeLabs.app/Contents/program/officelabs-ui/index.html"));
+    }
+
+    CPPUNIT_TEST_SUITE(AgentTrustTest);
+#ifdef MACOSX
+    CPPUNIT_TEST(testSpawnOwnListenerTrusted);
+    CPPUNIT_TEST(testReuseOwnListenerTrusted);
+    CPPUNIT_TEST(testSpawnWithoutOwnListenerUntrusted);
+    CPPUNIT_TEST(testReuseWildcardListenerUntrusted);
+    CPPUNIT_TEST(testTrustLapsesWhenListenerGoes);
+    CPPUNIT_TEST(testBlockedOwnListenerUntrusted);
+    CPPUNIT_TEST(testUnknownUntrusted);
+    CPPUNIT_TEST(testBlockedUntrusted);
+    CPPUNIT_TEST(testBlockedRefusesAgentRequest);
+    CPPUNIT_TEST(testUnknownRefusesAgentRequest);
+    CPPUNIT_TEST(testBlockedAllowsOtherRequest);
+#else
+    CPPUNIT_TEST(testTrustedOffMac);
+#endif
+    CPPUNIT_TEST(testAgentUrlIpv4);
+    CPPUNIT_TEST(testAgentUrlLocalhost);
+    CPPUNIT_TEST(testAgentUrlIpv6);
+    CPPUNIT_TEST(testAgentUrlAnyHostName);
+    CPPUNIT_TEST(testAgentUrlWebSocket);
+    CPPUNIT_TEST(testAgentUrlNoPath);
+    CPPUNIT_TEST(testDevServerUrlNotAgent);
+    CPPUNIT_TEST(testDefaultPortNotAgent);
+    CPPUNIT_TEST(testLongerPortNotAgent);
+    CPPUNIT_TEST(testPortInPathNotAgent);
+    CPPUNIT_TEST(testFileUrlNotAgent);
     CPPUNIT_TEST_SUITE_END();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(BundledAgentTest);
+CPPUNIT_TEST_SUITE_REGISTRATION(AgentTrustTest);
 }
 
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */

@@ -15,9 +15,9 @@ Needs a headed macOS build. Run it with the bundle's python (no -I, or `import u
 
   APP=instdir/OfficeLabs.app
   $APP/Contents/Resources/python officelabs/qa/headed/urp_native_paint.py \
-      $APP writer 10 2652 /tmp/urp-paint
+      $APP writer 10 ol-urp-paint /tmp/urp-paint
 
-Arguments: <app bundle> writer|calc <iterations> <port> <outdir>. It starts its own
+Arguments: <app bundle> writer|calc <iterations> <pipe name> <outdir>. It starts its own
 soffice with a throwaway profile and kills it by pid at the end.
 Exit 0 = all iterations finished and no call raised; 2 = a call blocked for 45 s
 (a `sample` of soffice is written to <outdir>); 3 = a call raised, so a trigger may
@@ -33,13 +33,13 @@ import time
 import uno
 from com.sun.star.beans import PropertyValue
 
-APP, MODE, N, PORT, OUT = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]
+APP, MODE, N, PIPE, OUT = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]
 os.makedirs(OUT, exist_ok=True)
 PROFILE = os.path.join(OUT, f"profile-{MODE}")
 office = subprocess.Popen(
     [os.path.join(APP, "Contents/MacOS/soffice"), "--norestore", "--nologo", "--nodefault",
      f"-env:UserInstallation=file://{PROFILE}",
-     f"--accept=socket,host=127.0.0.1,port={PORT};urp;"],
+     f"--accept=pipe,name={PIPE};urp;"],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 PID = str(office.pid)
 
@@ -88,11 +88,11 @@ def connect():
     for _ in range(60):
         try:
             return resolver.resolve(
-                f"uno:socket,host=127.0.0.1,port={PORT};urp;StarOffice.ComponentContext")
+                f"uno:pipe,name={PIPE};urp;StarOffice.ComponentContext")
         except Exception:
             time.sleep(1)
     stop_office()
-    raise SystemExit("no office on port " + PORT)
+    raise SystemExit("no office on pipe " + PIPE)
 
 
 ctx = connect()

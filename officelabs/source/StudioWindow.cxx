@@ -9,11 +9,13 @@
 #if defined(HAVE_FEATURE_CEF)
 
 #include <officelabs/TrustedUrl.hxx>
+#include <officelabs/BundledAgent.hxx>
 #include <officelabs/WebViewMessageHandler.hxx>
 #include <officelabs/WebViewPanel.hxx>
 
 #include <include/cef_app.h>
 #include <include/cef_client.h>
+#include <include/cef_resource_request_handler.h>
 #include <include/cef_task.h>
 #include <include/views/cef_browser_view.h>
 #include <include/views/cef_browser_view_delegate.h>
@@ -107,6 +109,7 @@ class StudioClient final : public CefClient,
                            public CefCommandHandler,
                            public CefLifeSpanHandler,
                            public CefRequestHandler,
+                           public CefResourceRequestHandler,
                            public CefLoadHandler
 {
 public:
@@ -220,6 +223,37 @@ public:
             return true; // cancel
         }
         return false; // allow
+    }
+
+    /// Every request the page makes passes OnBeforeResourceLoad below.
+    CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler(
+        CefRefPtr<CefBrowser> /*browser*/, CefRefPtr<CefFrame> /*frame*/,
+        CefRefPtr<CefRequest> /*request*/, bool /*is_navigation*/, bool /*is_download*/,
+        const CefString& /*request_initiator*/, bool& /*disable_default_handling*/) override
+    {
+        return this;
+    }
+
+    // CefResourceRequestHandler
+    /// The page asks the agent on :8766 with the session token (and document URLs)
+    /// on every call. Until BundledAgent decided Spawn or Reuse, whatever holds the
+    /// port may be another user's agent or a squatter, so the request never leaves
+    /// the browser (project#449). Gated here, not in the page, so no page code can
+    /// route around it.
+    ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser> /*browser*/,
+                                     CefRefPtr<CefFrame> /*frame*/,
+                                     CefRefPtr<CefRequest> request,
+                                     CefRefPtr<CefCallback> /*callback*/) override
+    {
+        if (BundledAgent::refusesRequestTo(request->GetURL().ToString()))
+        {
+            static std::once_flag aWarnOnce;
+            std::call_once(aWarnOnce, [] {
+                SAL_WARN("officelabs.agent", "the agent is not trusted: Studio requests to it cancelled");
+            });
+            return RV_CANCEL;
+        }
+        return RV_CONTINUE;
     }
 
     void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser,

@@ -4,9 +4,15 @@
 
 #include <sal/log.hxx>
 
+#include <boost/property_tree/json_parser.hpp>
+#include <boost/property_tree/ptree.hpp>
+
+#include <atomic>
+#include <chrono>
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
+#include <sstream>
 
 #ifdef MACOSX
 #include <mutex>
@@ -17,6 +23,7 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -87,6 +94,81 @@ PortDecision decide(bool portInUse, bool healthIsOfficeLabsAgent)
     return healthIsOfficeLabsAgent ? PortDecision::Reuse : PortDecision::Blocked;
 }
 
+bool isReusableAgentHealth(std::string_view body, std::string_view ownIdentity)
+{
+    if (ownIdentity.empty())
+        return false;
+    boost::property_tree::ptree aTree;
+    try
+    {
+        std::istringstream aStream{ std::string(body) };
+        boost::property_tree::read_json(aStream, aTree);
+    }
+    catch (const boost::property_tree::ptree_error&)
+    {
+        return false;
+    }
+    // property_tree keeps no JSON types: null reads as "null", an object as "".
+    const auto field = [&aTree](const char* pKey) {
+        const auto aChild = aTree.get_child_optional(pKey);
+        return (aChild && aChild->empty()) ? aChild->data() : std::string();
+    };
+    return field("status") == "healthy" && field("uno_transport") == "pipe"
+           && field("uid") == ownIdentity;
+}
+
+#ifdef MACOSX
+bool isListenerOwnedBy(std::uint16_t nPort, uid_t uid)
+{
+    int nBytes = ::proc_listpids(PROC_UID_ONLY, uid, nullptr, 0);
+    if (nBytes <= 0)
+        return false;
+    // Room for processes started between the two calls.
+    std::vector<pid_t> aPids(static_cast<std::size_t>(nBytes) / sizeof(pid_t) + 64);
+    nBytes = ::proc_listpids(PROC_UID_ONLY, uid, aPids.data(),
+                             static_cast<int>(aPids.size() * sizeof(pid_t)));
+    if (nBytes <= 0)
+        return false;
+    aPids.resize(static_cast<std::size_t>(nBytes) / sizeof(pid_t));
+
+    for (const pid_t nPid : aPids)
+    {
+        if (nPid <= 0)
+            continue;
+        int nFdBytes = ::proc_pidinfo(nPid, PROC_PIDLISTFDS, 0, nullptr, 0);
+        if (nFdBytes <= 0)
+            continue;
+        std::vector<proc_fdinfo> aFds(static_cast<std::size_t>(nFdBytes) / sizeof(proc_fdinfo)
+                                      + 16);
+        nFdBytes = ::proc_pidinfo(nPid, PROC_PIDLISTFDS, 0, aFds.data(),
+                                  static_cast<int>(aFds.size() * sizeof(proc_fdinfo)));
+        if (nFdBytes <= 0)
+            continue;
+        aFds.resize(static_cast<std::size_t>(nFdBytes) / sizeof(proc_fdinfo));
+
+        for (const proc_fdinfo& rFd : aFds)
+        {
+            if (rFd.proc_fdtype != PROX_FDTYPE_SOCKET)
+                continue;
+            socket_fdinfo aInfo;
+            if (::proc_pidfdinfo(nPid, rFd.proc_fd, PROC_PIDFDSOCKETINFO, &aInfo, sizeof aInfo)
+                != static_cast<int>(sizeof aInfo))
+                continue;
+            if (aInfo.psi.soi_kind != SOCKINFO_TCP)
+                continue;
+            const tcp_sockinfo& rTcp = aInfo.psi.soi_proto.pri_tcp;
+            const in_sockinfo& rIn = rTcp.tcpsi_ini;
+            if (rTcp.tcpsi_state != TSI_S_LISTEN || !(rIn.insi_vflag & INI_IPV4)
+                || ntohs(static_cast<std::uint16_t>(rIn.insi_lport)) != nPort)
+                continue;
+            if (ntohl(rIn.insi_laddr.ina_46.i46a_addr4.s_addr) == INADDR_LOOPBACK)
+                return true;
+        }
+    }
+    return false;
+}
+#endif
+
 std::vector<std::string> buildEnv(const std::map<std::string, std::string>& cfg)
 {
     std::map<std::string, std::string> env{
@@ -108,11 +190,15 @@ std::vector<std::string> buildEnv(const std::map<std::string, std::string>& cfg)
 
 namespace BundledAgent {
 
+namespace {
+const std::uint16_t AGENT_PORT = 8766;
+std::atomic<State> g_eState{ State::Unknown };
+}
+
 #ifdef MACOSX
 
 namespace {
 
-const int AGENT_PORT = 8766;
 pid_t g_nSpawnedPid = 0;
 std::mutex g_aMutex;
 std::once_flag g_aOnce;
@@ -145,8 +231,8 @@ void mkdirp(const std::string& path)
     ::mkdir(path.c_str(), 0700);
 }
 
-/// Connects to 127.0.0.1:8766 with a short timeout; returns the fd or -1.
-int connectLocal(int nTimeoutMs)
+/// Connects to 127.0.0.1:nPort with a short timeout; returns the fd or -1.
+int connectLocal(std::uint16_t nPort, int nTimeoutMs)
 {
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
@@ -154,7 +240,7 @@ int connectLocal(int nTimeoutMs)
     ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(AGENT_PORT);
+    addr.sin_port = htons(nPort);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr);
     if (rc != 0 && errno == EINPROGRESS)
@@ -178,14 +264,34 @@ int connectLocal(int nTimeoutMs)
     return fd;
 }
 
-bool isHealthyOfficeLabsAgent()
+} // namespace
+
+/// Reuse only this user's pipe agent (project#360). The kernel must agree that this
+/// uid owns the 127.0.0.1 listener, and only then is /health read and parsed: the
+/// uid in /health is self-asserted (Fable D7), the listener owner is not, and the
+/// JSON parser is not fed a listener of another uid. XNU's in_pcbbind refuses an
+/// unprivileged bind to 127.0.0.1 or the wildcard on a port another uid holds at
+/// 127.0.0.1 (read in source, not measured with two users), so our 127.0.0.1
+/// listener is the one serving the connection. A wildcard listener is refused: with
+/// SO_REUSEPORT on it, another uid may bind the wildcard too. Still a
+/// check-then-use: the agent can exit and be replaced after this returns.
+bool isReusableOfficeLabsAgent(std::uint16_t nPort)
 {
-    int fd = connectLocal(300);
+    const std::string own = std::to_string(::getuid());
+    if (!isListenerOwnedBy(nPort, ::getuid()))
+    {
+        SAL_WARN("officelabs.agent",
+                 "the 127.0.0.1:" << nPort << " listener is not owned by uid " << own);
+        return false;
+    }
+    int fd = connectLocal(nPort, 300);
     if (fd < 0)
         return false;
-    const char req[] = "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
+    // The agent answers 421 unless Host carries its port (LoopbackHostMiddleware).
+    const std::string req
+        = "GET /health HTTP/1.0\r\nHost: 127.0.0.1:" + std::to_string(nPort) + "\r\n\r\n";
     std::string resp;
-    if (::send(fd, req, sizeof req - 1, 0) > 0)
+    if (::send(fd, req.data(), req.size(), 0) > 0)
     {
         char buf[1024];
         ssize_t n;
@@ -194,12 +300,24 @@ bool isHealthyOfficeLabsAgent()
     }
     ::close(fd);
     const bool bHttp = resp.compare(0, 5, "HTTP/") == 0 && resp.size() > 12;
-    return bHttp && resp.compare(9, 3, "200") == 0 && resp.find("healthy") != std::string::npos;
+    const std::size_t nBody = resp.find("\r\n\r\n");
+    if (!bHttp || resp.compare(9, 3, "200") != 0 || nBody == std::string::npos)
+        return false;
+    if (!isReusableAgentHealth(std::string_view(resp).substr(nBody + 4), own))
+    {
+        SAL_WARN("officelabs.agent", "the agent on :" << nPort
+                                                      << " is not this user's pipe agent (uid "
+                                                      << own << ")");
+        return false;
+    }
+    return true;
 }
+
+namespace {
 
 bool isPortInUse()
 {
-    int fd = connectLocal(300);
+    int fd = connectLocal(AGENT_PORT, 300);
     if (fd < 0)
         return false;
     ::close(fd);
@@ -220,7 +338,15 @@ void doStart()
     const std::string python = services + "/python/bin/python3";
     const std::string agentDir = services + "/agent";
     if (!fileExists(python))
+    {
+        // A dev instdir ships no agent; the launcher script starts one. Trust still
+        // needs the live owner check in isAgentTrustedOn(), so a packaged app with a
+        // broken bundle trusts only this uid's 127.0.0.1 listener (project#449).
+        SAL_INFO("officelabs.agent", "no bundled agent: trusting only this uid's 127.0.0.1:"
+                                         << AGENT_PORT << " listener");
+        g_eState.store(State::Reuse);
         return;
+    }
 
     const char* pHome = std::getenv("HOME");
     const std::string home = pHome ? pHome : "";
@@ -240,16 +366,18 @@ void doStart()
     }
 
     const bool bInUse = isPortInUse();
-    const PortDecision eDecision = decide(bInUse, bInUse && isHealthyOfficeLabsAgent());
+    const PortDecision eDecision = decide(bInUse, bInUse && isReusableOfficeLabsAgent(AGENT_PORT));
     if (eDecision == PortDecision::Reuse)
     {
         SAL_INFO("officelabs.agent", "agent already healthy on :" << AGENT_PORT << ", reusing");
+        g_eState.store(State::Reuse);
         return;
     }
     if (eDecision == PortDecision::Blocked)
     {
         SAL_WARN("officelabs.agent",
                  "port " << AGENT_PORT << " is held by a process that is not the OfficeLabs agent");
+        g_eState.store(State::Blocked);
         return;
     }
 
@@ -285,10 +413,12 @@ void doStart()
     if (rc != 0)
     {
         SAL_WARN("officelabs.agent", "posix_spawn failed: " << rc);
+        g_eState.store(State::Blocked);
         return;
     }
     std::lock_guard<std::mutex> lock(g_aMutex);
     g_nSpawnedPid = pid;
+    g_eState.store(State::Spawn);
     SAL_INFO("officelabs.agent", "spawned bundled agent pid " << pid);
 }
 
@@ -329,6 +459,67 @@ void ensureStarted() {}
 void stop() {}
 
 #endif
+
+bool isAgentTrustedOn(std::uint16_t nPort)
+{
+#ifdef MACOSX
+    const State eState = g_eState.load();
+    if (eState != State::Spawn && eState != State::Reuse)
+        return false;
+    // The decision alone is a check-then-use: a squatter can bind before our spawned
+    // agent does, or replace an agent that exited. The owner scan costs ~3 ms, and the
+    // sidebar sends dozens of requests, so a positive result is kept for 1 s.
+    using Clock = std::chrono::steady_clock;
+    static std::atomic<std::uint16_t> s_nOkPort{ 0 };
+    static std::atomic<Clock::rep> s_nOkAt{ 0 };
+    const Clock::rep nNow = Clock::now().time_since_epoch().count();
+    const Clock::rep nTtl = std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(1)).count();
+    if (s_nOkPort.load() == nPort && nNow - s_nOkAt.load() < nTtl)
+        return true;
+    if (!isListenerOwnedBy(nPort, ::getuid()))
+        return false;
+    s_nOkAt.store(nNow);
+    s_nOkPort.store(nPort);
+    return true;
+#else
+    (void)nPort;
+    return true;
+#endif
+}
+
+bool isAgentTrusted() { return isAgentTrustedOn(AGENT_PORT); }
+
+bool isAgentPortUrl(std::string_view rUrl)
+{
+    const auto nScheme = rUrl.find("://");
+    if (nScheme == std::string_view::npos)
+        return false;
+    std::string_view aAuthority = rUrl.substr(nScheme + 3);
+    aAuthority = aAuthority.substr(0, aAuthority.find_first_of("/?#"));
+    if (const auto nAt = aAuthority.rfind('@'); nAt != std::string_view::npos)
+        aAuthority.remove_prefix(nAt + 1);
+    // An IPv6 literal carries colons of its own; the port follows the ']'.
+    const auto nBracket = aAuthority.rfind(']');
+    const auto nColon = aAuthority.rfind(':');
+    if (nColon == std::string_view::npos
+        || (nBracket != std::string_view::npos && nColon < nBracket))
+        return false;
+    const std::string_view aPort = aAuthority.substr(nColon + 1);
+    if (aPort.empty() || aPort.size() > 5)
+        return false;
+    unsigned nPort = 0;
+    for (const char c : aPort)
+    {
+        if (c < '0' || c > '9')
+            return false;
+        nPort = nPort * 10 + static_cast<unsigned>(c - '0');
+    }
+    return nPort == AGENT_PORT;
+}
+
+bool refusesRequestTo(std::string_view rUrl) { return isAgentPortUrl(rUrl) && !isAgentTrusted(); }
+
+void setStateForTesting(State eState) { g_eState.store(eState); }
 
 } // namespace BundledAgent
 

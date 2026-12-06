@@ -249,11 +249,22 @@ static oslPipe osl_psz_createPipe(const char *pszPipeName, oslPipeOptions Option
             return nullptr;
         }
 
-        /*  Only give access to all if no security handle was specified, otherwise security
-            depends on umask */
+        /*  Give access to all if no security handle was specified. A security handle
+            means a per-user pipe, so make it owner-only rather than leave it to the
+            umask (under umask 002 it would be group-writable, so connectable).
+            OfficeLabs project#360: the UNO acceptor is such a pipe. This runs before
+            listen(), so no connection can be accepted under the wider mode. */
 
         if (!Security)
             (void)chmod(name.getStr(),S_IRWXU | S_IRWXG |S_IRWXO);
+        else if (chmod(name.getStr(), S_IRUSR | S_IWUSR) != 0)
+        {
+            SAL_WARN("sal.osl.pipe", "chmod() failed: " << UnixErrnoString(errno));
+            unlink(name.getStr());
+            close(pPipe->m_Socket);
+            destroyPipeImpl(pPipe);
+            return nullptr;
+        }
 
         strcpy(pPipe->m_Name, name.getStr()); // safe, see check above
 
