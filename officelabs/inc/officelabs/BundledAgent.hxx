@@ -119,7 +119,8 @@ OFFICELABS_DLLPUBLIC bool isAgentPortUrl(std::string_view rUrl);
 /// the agent is not trusted.
 OFFICELABS_DLLPUBLIC bool refusesRequestTo(std::string_view rUrl);
 
-/// TEST ONLY: overrides the published decision. Production code never calls this.
+/// TEST ONLY: overrides the published decision and drops the cached owner check.
+/// Production code never calls this.
 OFFICELABS_DLLPUBLIC void setStateForTesting(State eState);
 
 /// Stops the agent only if ensureStarted() spawned it. Idempotent.
