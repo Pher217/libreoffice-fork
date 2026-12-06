@@ -281,9 +281,11 @@ bool isReusableOfficeLabsAgent(std::uint16_t nPort)
     int fd = connectLocal(nPort, 300);
     if (fd < 0)
         return false;
-    const char req[] = "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
+    // The agent answers 421 unless Host carries its port (LoopbackHostMiddleware).
+    const std::string req
+        = "GET /health HTTP/1.0\r\nHost: 127.0.0.1:" + std::to_string(nPort) + "\r\n\r\n";
     std::string resp;
-    if (::send(fd, req, sizeof req - 1, 0) > 0)
+    if (::send(fd, req.data(), req.size(), 0) > 0)
     {
         char buf[1024];
         ssize_t n;

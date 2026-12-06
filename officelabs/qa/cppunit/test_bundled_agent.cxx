@@ -56,9 +56,10 @@ int openSocket(bool bListen, std::uint16_t& rPort, in_addr_t nAddr = INADDR_LOOP
 }
 
 /// Answers one HTTP request on the listening fd with 200 and body, then closes the
-/// connection. Gives up after 5 s without a client, so a check that never connects
-/// cannot hang the test.
-void serveOneHealth(int nListenFd, std::string aBody)
+/// connection. Like the agent's LoopbackHostMiddleware, it answers 421 unless the
+/// Host names 127.0.0.1 with this port. Gives up after 5 s without a client, so a
+/// check that never connects cannot hang the test.
+void serveOneHealth(int nListenFd, std::uint16_t nPort, std::string aBody)
 {
     pollfd aPoll{ nListenFd, POLLIN, 0 };
     if (::poll(&aPoll, 1, 5000) != 1)
@@ -72,8 +73,12 @@ void serveOneHealth(int nListenFd, std::string aBody)
     while (aRequest.find("\r\n\r\n") == std::string::npos
            && (n = ::recv(fd, buf, sizeof buf, 0)) > 0)
         aRequest.append(buf, static_cast<std::size_t>(n));
+    const bool bHostOk
+        = aRequest.find("\r\nHost: 127.0.0.1:" + std::to_string(nPort) + "\r\n")
+          != std::string::npos;
     const std::string aResponse
-        = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n" + aBody;
+        = bHostOk ? "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n" + aBody
+                  : std::string("HTTP/1.0 421 Misdirected Request\r\n\r\n");
     ::send(fd, aResponse.data(), aResponse.size(), 0);
     ::close(fd);
 }
@@ -84,7 +89,7 @@ bool reusableWithHealth(const std::string& aBody)
 {
     std::uint16_t nPort = 0;
     const int fd = openSocket(true, nPort);
-    std::thread aServer(serveOneHealth, fd, aBody);
+    std::thread aServer(serveOneHealth, fd, nPort, aBody);
     const bool bReusable = BundledAgent::isReusableOfficeLabsAgent(nPort);
     aServer.join();
     ::close(fd);
