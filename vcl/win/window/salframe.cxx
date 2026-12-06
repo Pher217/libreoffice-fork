@@ -1812,8 +1812,24 @@ void WinSalFrame::SetApplicationID( const OUString &rApplicationID )
                 if (nLen == 0 || nLen == MAX_PATH)
                     break;
                 OUString aBin(o3tl::toU(aPath), nLen);
-                OUString aExe = aBin.copy(0, aBin.lastIndexOf('\\') + 1) + "soffice.exe";
+                const OUString aProgram = aBin.copy(0, aBin.lastIndexOf('\\') + 1);
+                OUString aExe = aProgram + "soffice.exe";
                 aCommand = "\"" + aExe + "\"" + rModule.aSwitch;
+                // An installed build relaunches through the launcher, as its shortcuts do
+                // (installer/OfficeLabs.nsi): starting soffice.exe directly would skip the
+                // launcher's :8766 agent gate (project#449). The launcher cannot pass a
+                // module switch on (powershell -File drops "--impress"), so the pin opens
+                // the Start Center. A dev instdir has no launcher and keeps soffice.exe.
+                const OUString aInstall = aProgram.copy(0, aProgram.lastIndexOf('\\', aProgram.getLength() - 2) + 1);
+                const OUString aLauncher = aInstall + "launcher\\launch-officelabs.ps1";
+                wchar_t aSys[MAX_PATH];
+                const UINT nSys = GetSystemDirectoryW(aSys, MAX_PATH);
+                if (nSys > 0 && nSys < MAX_PATH
+                    && GetFileAttributesW(o3tl::toW(aLauncher.getStr())) != INVALID_FILE_ATTRIBUTES)
+                    aCommand = "\"" + OUString(o3tl::toU(aSys), nSys)
+                               + "\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile "
+                                 "-ExecutionPolicy Bypass -WindowStyle Hidden -File \""
+                               + aLauncher + "\"";
                 aDisplayName = OUString::Concat(u"OfficeLabs ") + rModule.aSuffix;
                 aIcon = aExe + ",-" + OUString::number(rModule.nIconResId);
                 break;
