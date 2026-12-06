@@ -255,7 +255,8 @@ bool isListenerOwnedBy(std::uint16_t nPort, void* pUserSid)
         const MIB_TCP6ROW_OWNER_PID& rRow = pTable6->table[i];
         if (rowPort(rRow.dwLocalPort) != nPort)
             continue;
-        if (std::memcmp(rRow.ucLocalAddr, &in6addr_loopback, sizeof rRow.ucLocalAddr) != 0)
+        static const unsigned char aLoopback6[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+        if (std::memcmp(rRow.ucLocalAddr, aLoopback6, sizeof aLoopback6) != 0)
             return false;
         aPids.push_back(rRow.dwOwningPid);
     }
