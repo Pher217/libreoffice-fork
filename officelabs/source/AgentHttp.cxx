@@ -55,7 +55,7 @@ void ensureCurlGlobalInit()
 
 } // namespace
 
-OString agentBase()
+sal_uInt16 agentPort()
 {
     OUString sEnv;
     if (osl_getEnvironment(u"OFFICELABS_AGENT_PORT"_ustr.pData, &sEnv.pData) == osl_Process_E_None
@@ -67,12 +67,14 @@ OString agentBase()
 
         const sal_Int32 nPort = bDigits ? sEnv.toInt32() : 0;
         if (nPort > 0 && nPort <= 65535)
-            return "http://127.0.0.1:" + OString::number(nPort);
+            return static_cast<sal_uInt16>(nPort);
 
         SAL_WARN("officelabs.cef", "ignoring an invalid OFFICELABS_AGENT_PORT");
     }
-    return "http://127.0.0.1:8766"_ostr;
+    return 8766;
 }
+
+OString agentBase() { return "http://127.0.0.1:" + OString::number(agentPort()); }
 
 AgentResponse httpRequest(const OString& rMethod, const OString& rPath, const OString& rBody,
                           long nTimeoutSeconds, const OString& rSessionToken,
@@ -81,7 +83,7 @@ AgentResponse httpRequest(const OString& rMethod, const OString& rPath, const OS
 {
     // Whatever holds :8766 when BundledAgent did not Spawn or Reuse may be another
     // user's agent or a squatter: send it nothing, not even a connect (project#449).
-    if (!BundledAgent::isAgentTrusted())
+    if (!BundledAgent::isAgentTrustedOn(agentPort()))
     {
         static std::once_flag aWarnOnce;
         std::call_once(aWarnOnce, [] {

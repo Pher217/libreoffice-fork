@@ -14,6 +14,7 @@
 #include <officelabs/BundledAgent.hxx>
 
 #include <algorithm>
+#include <chrono>
 
 #ifdef MACOSX
 #include <string>
@@ -382,18 +383,77 @@ public:
     void tearDown() override { BundledAgent::setStateForTesting(BundledAgent::State::Unknown); }
 
 #ifdef MACOSX
-    // GIVEN ensureStarted spawned our own agent WHEN trust is asked THEN trusted.
-    void testSpawnTrusted()
+    // GIVEN ensureStarted spawned our own agent AND this uid holds the 127.0.0.1
+    // listener WHEN trust is asked THEN trusted.
+    void testSpawnOwnListenerTrusted()
     {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort);
         BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
-        CPPUNIT_ASSERT(BundledAgent::isAgentTrusted());
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        ::close(fd);
+        CPPUNIT_ASSERT(bTrusted);
     }
 
-    // GIVEN ensureStarted reused this user's pipe agent WHEN trust is asked THEN trusted.
-    void testReuseTrusted()
+    // GIVEN Reuse AND this uid holds the 127.0.0.1 listener WHEN trust is asked
+    // THEN trusted.
+    void testReuseOwnListenerTrusted()
     {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort);
         BundledAgent::setStateForTesting(BundledAgent::State::Reuse);
-        CPPUNIT_ASSERT(BundledAgent::isAgentTrusted());
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        ::close(fd);
+        CPPUNIT_ASSERT(bTrusted);
+    }
+
+    // GIVEN Spawn but no listener of this uid on the port (our agent lost the bind to
+    // a squatter, or has not bound yet) WHEN trust is asked THEN untrusted.
+    void testSpawnWithoutOwnListenerUntrusted()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(false, nPort);
+        BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        ::close(fd);
+        CPPUNIT_ASSERT(!bTrusted);
+    }
+
+    // GIVEN Reuse and this uid's listener on the wildcard address WHEN trust is asked
+    // THEN untrusted (another uid may share a wildcard bind).
+    void testReuseWildcardListenerUntrusted()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort, INADDR_ANY);
+        BundledAgent::setStateForTesting(BundledAgent::State::Reuse);
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        ::close(fd);
+        CPPUNIT_ASSERT(!bTrusted);
+    }
+
+    // GIVEN Spawn was trusted on a port AND our listener then went away WHEN trust is
+    // asked again after the 1 s cache THEN untrusted.
+    void testTrustLapsesWhenListenerGoes()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort);
+        BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
+        CPPUNIT_ASSERT(BundledAgent::isAgentTrustedOn(nPort));
+        ::close(fd);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        CPPUNIT_ASSERT(!BundledAgent::isAgentTrustedOn(nPort));
+    }
+
+    // GIVEN Blocked AND this uid holds the listener WHEN trust is asked THEN untrusted:
+    // the decision overrides ownership.
+    void testBlockedOwnListenerUntrusted()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort);
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        ::close(fd);
+        CPPUNIT_ASSERT(!bTrusted);
     }
 
     // GIVEN no decision yet WHEN trust is asked THEN untrusted (fail closed).
@@ -420,13 +480,6 @@ public:
     void testUnknownRefusesAgentRequest()
     {
         CPPUNIT_ASSERT(BundledAgent::refusesRequestTo("http://127.0.0.1:8766/health"));
-    }
-
-    // GIVEN Reuse WHEN a WebView requests the agent THEN the request may proceed.
-    void testReuseAllowsAgentRequest()
-    {
-        BundledAgent::setStateForTesting(BundledAgent::State::Reuse);
-        CPPUNIT_ASSERT(!BundledAgent::refusesRequestTo("http://127.0.0.1:8766/health"));
     }
 
     // GIVEN Blocked WHEN a WebView requests the cloud THEN that request may proceed.
@@ -515,13 +568,16 @@ public:
 
     CPPUNIT_TEST_SUITE(AgentTrustTest);
 #ifdef MACOSX
-    CPPUNIT_TEST(testSpawnTrusted);
-    CPPUNIT_TEST(testReuseTrusted);
+    CPPUNIT_TEST(testSpawnOwnListenerTrusted);
+    CPPUNIT_TEST(testReuseOwnListenerTrusted);
+    CPPUNIT_TEST(testSpawnWithoutOwnListenerUntrusted);
+    CPPUNIT_TEST(testReuseWildcardListenerUntrusted);
+    CPPUNIT_TEST(testTrustLapsesWhenListenerGoes);
+    CPPUNIT_TEST(testBlockedOwnListenerUntrusted);
     CPPUNIT_TEST(testUnknownUntrusted);
     CPPUNIT_TEST(testBlockedUntrusted);
     CPPUNIT_TEST(testBlockedRefusesAgentRequest);
     CPPUNIT_TEST(testUnknownRefusesAgentRequest);
-    CPPUNIT_TEST(testReuseAllowsAgentRequest);
     CPPUNIT_TEST(testBlockedAllowsOtherRequest);
 #else
     CPPUNIT_TEST(testTrustedOffMac);

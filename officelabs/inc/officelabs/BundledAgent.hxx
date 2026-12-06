@@ -73,20 +73,27 @@ namespace BundledAgent {
 /// What ensureStarted() decided about :8766 (project#449). Unknown until it has run.
 enum class State
 {
-    Unknown, ///< no decision yet, or no bundled agent and no dev opt-in
+    Unknown, ///< no decision yet
     Spawn,   ///< we spawned our own agent
-    Reuse,   ///< this user's pipe agent, or the explicit dev opt-in
+    Reuse,   ///< this user's pipe agent, or a dev instdir's externally started agent
     Blocked, ///< something else holds the port, or the spawn failed
 };
 
 /// Once per process; no-op unless running from a bundle that ships the agent.
 /// Publishes its decision, which isAgentTrusted() reads. A dev instdir (no
-/// officelabs-services) is Reuse only when OFFICELABS_DEV_AGENT=1, Blocked otherwise.
+/// officelabs-services) is Reuse: the live owner check in isAgentTrustedOn() still
+/// applies to whatever the launcher script started.
 OFFICELABS_DLLPUBLIC void ensureStarted();
 
-/// Whether the host may send the session token or document text to :8766. On macOS
-/// only after a Spawn or Reuse decision; Unknown and Blocked are false. Off macOS
-/// always true: the launcher decides there before soffice starts (project#452).
+/// Whether the host may send the session token or document text to 127.0.0.1:nPort.
+/// On macOS: the decision is Spawn or Reuse AND the kernel says this uid holds the
+/// 127.0.0.1:nPort listener (isListenerOwnedBy, a positive result kept for 1 s). The
+/// live check covers a squatter that bound before our spawned agent, and an agent
+/// that died and was replaced. Off macOS always true: the launcher decides there
+/// before soffice starts (project#452).
+OFFICELABS_DLLPUBLIC bool isAgentTrustedOn(std::uint16_t nPort);
+
+/// isAgentTrustedOn(8766).
 OFFICELABS_DLLPUBLIC bool isAgentTrusted();
 
 /// Whether rUrl (scheme://authority...) names port 8766, the agent's port, whatever the

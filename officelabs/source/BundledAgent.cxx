@@ -8,6 +8,7 @@
 #include <boost/property_tree/ptree.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
@@ -338,24 +339,12 @@ void doStart()
     const std::string agentDir = services + "/agent";
     if (!fileExists(python))
     {
-        // A dev instdir ships no agent; the launcher script starts one. Nothing here
-        // checked who holds :8766, so trusting it takes an explicit opt-in: a missing
-        // services dir alone must not, or a packaged app with a broken bundle would
-        // send the session token to whatever listens there (project#449).
-        const char* pDev = std::getenv("OFFICELABS_DEV_AGENT");
-        if (pDev && std::string_view(pDev) == "1")
-        {
-            SAL_WARN("officelabs.agent", "no bundled agent; OFFICELABS_DEV_AGENT=1, trusting :"
-                                             << AGENT_PORT << " without an owner check");
-            g_eState.store(State::Reuse);
-        }
-        else
-        {
-            SAL_WARN("officelabs.agent", "no bundled agent and OFFICELABS_DEV_AGENT is not 1: "
-                                         "the host will not talk to :"
-                                             << AGENT_PORT);
-            g_eState.store(State::Blocked);
-        }
+        // A dev instdir ships no agent; the launcher script starts one. Trust still
+        // needs the live owner check in isAgentTrustedOn(), so a packaged app with a
+        // broken bundle trusts only this uid's 127.0.0.1 listener (project#449).
+        SAL_INFO("officelabs.agent", "no bundled agent: trusting only this uid's 127.0.0.1:"
+                                         << AGENT_PORT << " listener");
+        g_eState.store(State::Reuse);
         return;
     }
 
@@ -471,15 +460,34 @@ void stop() {}
 
 #endif
 
-bool isAgentTrusted()
+bool isAgentTrustedOn(std::uint16_t nPort)
 {
 #ifdef MACOSX
     const State eState = g_eState.load();
-    return eState == State::Spawn || eState == State::Reuse;
+    if (eState != State::Spawn && eState != State::Reuse)
+        return false;
+    // The decision alone is a check-then-use: a squatter can bind before our spawned
+    // agent does, or replace an agent that exited. The owner scan costs ~3 ms, and the
+    // sidebar sends dozens of requests, so a positive result is kept for 1 s.
+    using Clock = std::chrono::steady_clock;
+    static std::atomic<std::uint16_t> s_nOkPort{ 0 };
+    static std::atomic<Clock::rep> s_nOkAt{ 0 };
+    const Clock::rep nNow = Clock::now().time_since_epoch().count();
+    const Clock::rep nTtl = std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(1)).count();
+    if (s_nOkPort.load() == nPort && nNow - s_nOkAt.load() < nTtl)
+        return true;
+    if (!isListenerOwnedBy(nPort, ::getuid()))
+        return false;
+    s_nOkAt.store(nNow);
+    s_nOkPort.store(nPort);
+    return true;
 #else
+    (void)nPort;
     return true;
 #endif
 }
+
+bool isAgentTrusted() { return isAgentTrustedOn(AGENT_PORT); }
 
 bool isAgentPortUrl(std::string_view rUrl)
 {

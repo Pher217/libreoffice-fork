@@ -73,7 +73,7 @@ InlineCompletionController::Fetcher InlineCompletionController::agentFetcher()
 {
     return [](const OString& rJsonBody) -> FetchResult {
         // The body is document text: never toward an untrusted :8766 (project#449).
-        if (!BundledAgent::isAgentTrusted())
+        if (!BundledAgent::isAgentTrustedOn(agentPort()))
         {
             static std::once_flag aWarnOnce;
             std::call_once(aWarnOnce, [] {
