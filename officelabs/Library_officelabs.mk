@@ -65,6 +65,14 @@ $(eval $(call gb_Library_add_exception_objects,officelabs,\
     officelabs/source/StartCenterAccount \
 ))
 
+# BundledAgent's live listener owner check (project#449).
+ifeq ($(OS),WNT)
+$(eval $(call gb_Library_use_system_win32_libs,officelabs,\
+    advapi32 \
+    iphlpapi \
+))
+endif
+
 # === CEF WebView support (conditional on --with-cef) ===
 ifeq ($(ENABLE_CEF),TRUE)
 

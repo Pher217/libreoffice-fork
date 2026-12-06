@@ -32,4 +32,11 @@ $(eval $(call gb_CppunitTest_use_libraries,officelabs_inline, \
 
 $(eval $(call gb_CppunitTest_use_sdk_api,officelabs_inline))
 
+ifeq ($(OS),WNT)
+$(eval $(call gb_CppunitTest_use_system_win32_libs,officelabs_inline,\
+	advapi32 \
+	ws2_32 \
+))
+endif
+
 # vim: set noet sw=4 ts=4:

@@ -13,19 +13,26 @@
 
 #include <officelabs/BundledAgent.hxx>
 
+#include <osl/process.h>
+#include <rtl/ustring.hxx>
+
 #include <algorithm>
 #include <chrono>
-
-#ifdef MACOSX
 #include <string>
 #include <thread>
 
+#ifdef MACOSX
 #include <arpa/inet.h>
 #include <libproc.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#elif defined _WIN32
+#include <prewin.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <postwin.h>
 #endif
 
 using namespace officelabs;
@@ -36,6 +43,67 @@ bool has(const std::vector<std::string>& v, const std::string& s)
 {
     return std::find(v.begin(), v.end(), s) != v.end();
 }
+
+#ifdef _WIN32
+using TestSocket = SOCKET;
+void closeSocket(SOCKET s) { ::closesocket(s); }
+
+/// A TCP socket bound to 127.0.0.1 (::1 when bV6; the wildcard when bWildcard) on
+/// port rPort, or an ephemeral one when rPort is 0; listening when bListen. Returns
+/// the socket and stores the port in rPort.
+SOCKET openSocket(bool bListen, std::uint16_t& rPort, bool bWildcard = false, bool bV6 = false)
+{
+    static const bool bWsa = [] {
+        WSADATA aData;
+        return ::WSAStartup(MAKEWORD(2, 2), &aData) == 0;
+    }();
+    CPPUNIT_ASSERT(bWsa);
+    const SOCKET s = ::socket(bV6 ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CPPUNIT_ASSERT(s != INVALID_SOCKET);
+    sockaddr_in aAddr4{};
+    sockaddr_in6 aAddr6{};
+    sockaddr* pAddr;
+    int nLen;
+    if (bV6)
+    {
+        aAddr6.sin6_family = AF_INET6;
+        aAddr6.sin6_addr = bWildcard ? in6addr_any : in6addr_loopback;
+        aAddr6.sin6_port = htons(rPort);
+        pAddr = reinterpret_cast<sockaddr*>(&aAddr6);
+        nLen = sizeof aAddr6;
+    }
+    else
+    {
+        aAddr4.sin_family = AF_INET;
+        aAddr4.sin_addr.s_addr = htonl(bWildcard ? INADDR_ANY : INADDR_LOOPBACK);
+        aAddr4.sin_port = htons(rPort);
+        pAddr = reinterpret_cast<sockaddr*>(&aAddr4);
+        nLen = sizeof aAddr4;
+    }
+    CPPUNIT_ASSERT_EQUAL(0, ::bind(s, pAddr, nLen));
+    if (bListen)
+        CPPUNIT_ASSERT_EQUAL(0, ::listen(s, 1));
+    CPPUNIT_ASSERT_EQUAL(0, ::getsockname(s, pAddr, &nLen));
+    rPort = ntohs(bV6 ? aAddr6.sin6_port : aAddr4.sin_port);
+    return s;
+}
+
+SOCKET openWildcardListener(std::uint16_t& rPort) { return openSocket(true, rPort, true); }
+
+/// This process's token user SID, kept in rBuf.
+void* currentUserSid(std::vector<unsigned char>& rBuf)
+{
+    HANDLE hToken = nullptr;
+    CPPUNIT_ASSERT(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &hToken));
+    DWORD nSize = 0;
+    ::GetTokenInformation(hToken, TokenUser, nullptr, 0, &nSize);
+    rBuf.resize(nSize);
+    const BOOL bOk = ::GetTokenInformation(hToken, TokenUser, rBuf.data(), nSize, &nSize);
+    ::CloseHandle(hToken);
+    CPPUNIT_ASSERT(bOk);
+    return reinterpret_cast<TOKEN_USER*>(rBuf.data())->User.Sid;
+}
+#endif
 
 #ifdef MACOSX
 /// A TCP socket bound to nAddr on an ephemeral port; listening when bListen.
@@ -96,7 +164,20 @@ bool reusableWithHealth(const std::string& aBody)
     ::close(fd);
     return bReusable;
 }
+
+using TestSocket = int;
+void closeSocket(int fd) { ::close(fd); }
+int openWildcardListener(std::uint16_t& rPort) { return openSocket(true, rPort, INADDR_ANY); }
 #endif
+
+/// Sets OFFICELABS_AGENT_PORT for this process; an empty value clears it.
+void setAgentPortEnv(const OUString& rValue)
+{
+    if (rValue.isEmpty())
+        osl_clearEnvironment(u"OFFICELABS_AGENT_PORT"_ustr.pData);
+    else
+        osl_setEnvironment(u"OFFICELABS_AGENT_PORT"_ustr.pData, rValue.pData);
+}
 
 // What the agent's /health returns (officelabs-agent#816), trimmed to the fields that matter.
 constexpr std::string_view HEALTH_OWN_PIPE
@@ -339,6 +420,80 @@ public:
         CPPUNIT_ASSERT(reusableWithHealth(R"({"status":"healthy","uid":")" + aUid
                                           + R"(","uno_transport":"pipe"})"));
     }
+#elif defined _WIN32
+    // GIVEN this process listening on 127.0.0.1 WHEN asked whether this user owns
+    // that listener THEN yes (project#449).
+    void testWinListenerOwnedBySelf()
+    {
+        std::vector<unsigned char> aSid;
+        std::uint16_t nPort = 0;
+        const SOCKET s = openSocket(true, nPort);
+        const bool bOwned = isListenerOwnedBy(nPort, currentUserSid(aSid));
+        closeSocket(s);
+        CPPUNIT_ASSERT(bOwned);
+    }
+
+    // GIVEN this process listening on ::1 WHEN asked THEN yes: IPv6 loopback counts.
+    void testWinIpv6LoopbackListenerOwnedBySelf()
+    {
+        std::vector<unsigned char> aSid;
+        std::uint16_t nPort = 0;
+        const SOCKET s = openSocket(true, nPort, false, true);
+        const bool bOwned = isListenerOwnedBy(nPort, currentUserSid(aSid));
+        closeSocket(s);
+        CPPUNIT_ASSERT(bOwned);
+    }
+
+    // GIVEN this process listening on 127.0.0.1 WHEN asked whether LocalSystem owns it
+    // THEN no: the SID of the holding process is compared, not just the row's presence.
+    void testWinListenerNotOwnedByOtherSid()
+    {
+        BYTE aSystem[SECURITY_MAX_SID_SIZE];
+        DWORD nSize = sizeof aSystem;
+        CPPUNIT_ASSERT(::CreateWellKnownSid(WinLocalSystemSid, nullptr, aSystem, &nSize));
+        std::uint16_t nPort = 0;
+        const SOCKET s = openSocket(true, nPort);
+        const bool bOwned = isListenerOwnedBy(nPort, aSystem);
+        closeSocket(s);
+        CPPUNIT_ASSERT(!bOwned);
+    }
+
+    // GIVEN a socket bound to 127.0.0.1 but not listening WHEN asked THEN no listener.
+    void testWinBoundNotListeningIsNotOwnedListener()
+    {
+        std::vector<unsigned char> aSid;
+        std::uint16_t nPort = 0;
+        const SOCKET s = openSocket(false, nPort);
+        const bool bOwned = isListenerOwnedBy(nPort, currentUserSid(aSid));
+        closeSocket(s);
+        CPPUNIT_ASSERT(!bOwned);
+    }
+
+    // GIVEN this process listening on the IPv4 wildcard WHEN asked THEN no.
+    void testWinWildcardListenerRefused()
+    {
+        std::vector<unsigned char> aSid;
+        std::uint16_t nPort = 0;
+        const SOCKET s = openWildcardListener(nPort);
+        const bool bOwned = isListenerOwnedBy(nPort, currentUserSid(aSid));
+        closeSocket(s);
+        CPPUNIT_ASSERT(!bOwned);
+    }
+
+    // GIVEN our 127.0.0.1 listener AND a second listener on the IPv6 wildcard of the
+    // same port WHEN asked THEN no: every listener on the port must be on loopback,
+    // so a squatter on [::]:port cannot sit beside our agent.
+    void testWinLoopbackBesideIpv6WildcardRefused()
+    {
+        std::vector<unsigned char> aSid;
+        std::uint16_t nPort = 0;
+        const SOCKET s4 = openSocket(true, nPort);
+        const SOCKET s6 = openSocket(true, nPort, true, true);
+        const bool bOwned = isListenerOwnedBy(nPort, currentUserSid(aSid));
+        closeSocket(s6);
+        closeSocket(s4);
+        CPPUNIT_ASSERT(!bOwned);
+    }
 #endif
 
     CPPUNIT_TEST_SUITE(BundledAgentTest);
@@ -370,6 +525,13 @@ public:
     CPPUNIT_TEST(testWildcardListenerRefused);
     CPPUNIT_TEST(testReusableAgentNonPipeHealthRefused);
     CPPUNIT_TEST(testReusableAgentOwnPipeHealthAccepted);
+#elif defined _WIN32
+    CPPUNIT_TEST(testWinListenerOwnedBySelf);
+    CPPUNIT_TEST(testWinIpv6LoopbackListenerOwnedBySelf);
+    CPPUNIT_TEST(testWinListenerNotOwnedByOtherSid);
+    CPPUNIT_TEST(testWinBoundNotListeningIsNotOwnedListener);
+    CPPUNIT_TEST(testWinWildcardListenerRefused);
+    CPPUNIT_TEST(testWinLoopbackBesideIpv6WildcardRefused);
 #endif
     CPPUNIT_TEST_SUITE_END();
 };
@@ -379,19 +541,27 @@ public:
 class AgentTrustTest : public CppUnit::TestFixture
 {
 public:
-    void setUp() override { BundledAgent::setStateForTesting(BundledAgent::State::Unknown); }
-    void tearDown() override { BundledAgent::setStateForTesting(BundledAgent::State::Unknown); }
+    void setUp() override
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Unknown);
+        setAgentPortEnv(u""_ustr);
+    }
+    void tearDown() override
+    {
+        BundledAgent::setStateForTesting(BundledAgent::State::Unknown);
+        setAgentPortEnv(u""_ustr);
+    }
 
-#ifdef MACOSX
+#if defined MACOSX || defined _WIN32
     // GIVEN ensureStarted spawned our own agent AND this uid holds the 127.0.0.1
     // listener WHEN trust is asked THEN trusted.
     void testSpawnOwnListenerTrusted()
     {
         std::uint16_t nPort = 0;
-        const int fd = openSocket(true, nPort);
+        const TestSocket fd = openSocket(true, nPort);
         BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
         const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
-        ::close(fd);
+        closeSocket(fd);
         CPPUNIT_ASSERT(bTrusted);
     }
 
@@ -400,10 +570,10 @@ public:
     void testReuseOwnListenerTrusted()
     {
         std::uint16_t nPort = 0;
-        const int fd = openSocket(true, nPort);
+        const TestSocket fd = openSocket(true, nPort);
         BundledAgent::setStateForTesting(BundledAgent::State::Reuse);
         const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
-        ::close(fd);
+        closeSocket(fd);
         CPPUNIT_ASSERT(bTrusted);
     }
 
@@ -412,10 +582,10 @@ public:
     void testSpawnWithoutOwnListenerUntrusted()
     {
         std::uint16_t nPort = 0;
-        const int fd = openSocket(false, nPort);
+        const TestSocket fd = openSocket(false, nPort);
         BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
         const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
-        ::close(fd);
+        closeSocket(fd);
         CPPUNIT_ASSERT(!bTrusted);
     }
 
@@ -424,10 +594,10 @@ public:
     void testReuseWildcardListenerUntrusted()
     {
         std::uint16_t nPort = 0;
-        const int fd = openSocket(true, nPort, INADDR_ANY);
+        const TestSocket fd = openWildcardListener(nPort);
         BundledAgent::setStateForTesting(BundledAgent::State::Reuse);
         const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
-        ::close(fd);
+        closeSocket(fd);
         CPPUNIT_ASSERT(!bTrusted);
     }
 
@@ -436,10 +606,10 @@ public:
     void testTrustLapsesWhenListenerGoes()
     {
         std::uint16_t nPort = 0;
-        const int fd = openSocket(true, nPort);
+        const TestSocket fd = openSocket(true, nPort);
         BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
         CPPUNIT_ASSERT(BundledAgent::isAgentTrustedOn(nPort));
-        ::close(fd);
+        closeSocket(fd);
         std::this_thread::sleep_for(std::chrono::milliseconds(1100));
         CPPUNIT_ASSERT(!BundledAgent::isAgentTrustedOn(nPort));
     }
@@ -449,17 +619,64 @@ public:
     void testBlockedOwnListenerUntrusted()
     {
         std::uint16_t nPort = 0;
-        const int fd = openSocket(true, nPort);
+        const TestSocket fd = openSocket(true, nPort);
         BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
         const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
-        ::close(fd);
+        closeSocket(fd);
         CPPUNIT_ASSERT(!bTrusted);
     }
 
+#ifdef MACOSX
     // GIVEN no decision yet WHEN trust is asked THEN untrusted (fail closed).
     void testUnknownUntrusted()
     {
         CPPUNIT_ASSERT(!BundledAgent::isAgentTrusted());
+    }
+
+    // GIVEN Unknown WHEN a WebView requests the agent THEN the request is refused.
+    void testUnknownRefusesAgentRequest()
+    {
+        CPPUNIT_ASSERT(BundledAgent::refusesRequestTo("http://127.0.0.1:8766/health"));
+    }
+#else
+    // GIVEN Windows, where ensureStarted() decides nothing, AND this user's 127.0.0.1
+    // listener WHEN trust is asked THEN trusted: the live check alone decides.
+    void testUnknownOwnListenerTrusted()
+    {
+        std::uint16_t nPort = 0;
+        const TestSocket fd = openSocket(true, nPort);
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        closeSocket(fd);
+        CPPUNIT_ASSERT(bTrusted);
+    }
+
+    // GIVEN Windows, Unknown AND no listener on the port (a soffice.exe started
+    // without the launcher) WHEN trust is asked THEN untrusted (fail closed).
+    void testUnknownWithoutListenerUntrusted()
+    {
+        std::uint16_t nPort = 0;
+        const TestSocket fd = openSocket(false, nPort);
+        const bool bTrusted = BundledAgent::isAgentTrustedOn(nPort);
+        closeSocket(fd);
+        CPPUNIT_ASSERT(!bTrusted);
+    }
+#endif
+
+    // GIVEN port A trusted and cached AND port B with no listener WHEN trust is asked
+    // for B within the cache's 1 s THEN untrusted: the cache answers only for A
+    // (fork#121 review, LOW 1).
+    void testCachedPortDoesNotTrustAnother()
+    {
+        std::uint16_t nPortA = 0;
+        const TestSocket fdA = openSocket(true, nPortA);
+        std::uint16_t nPortB = 0;
+        const TestSocket fdB = openSocket(false, nPortB);
+        BundledAgent::setStateForTesting(BundledAgent::State::Spawn);
+        CPPUNIT_ASSERT(BundledAgent::isAgentTrustedOn(nPortA));
+        const bool bTrustedB = BundledAgent::isAgentTrustedOn(nPortB);
+        closeSocket(fdB);
+        closeSocket(fdA);
+        CPPUNIT_ASSERT(!bTrustedB);
     }
 
     // GIVEN :8766 is held by something else WHEN trust is asked THEN untrusted.
@@ -476,10 +693,13 @@ public:
         CPPUNIT_ASSERT(BundledAgent::refusesRequestTo("http://localhost:8766/auth/status"));
     }
 
-    // GIVEN Unknown WHEN a WebView requests the agent THEN the request is refused.
-    void testUnknownRefusesAgentRequest()
+    // GIVEN OFFICELABS_AGENT_PORT=8786 AND Blocked WHEN a WebView requests :8786 THEN
+    // the request is refused: the gate guards the port AgentHttp uses (LOW 2).
+    void testOverriddenAgentPortRefused()
     {
-        CPPUNIT_ASSERT(BundledAgent::refusesRequestTo("http://127.0.0.1:8766/health"));
+        setAgentPortEnv(u"8786"_ustr);
+        BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
+        CPPUNIT_ASSERT(BundledAgent::refusesRequestTo("http://127.0.0.1:8786/health"));
     }
 
     // GIVEN Blocked WHEN a WebView requests the cloud THEN that request may proceed.
@@ -489,8 +709,8 @@ public:
         CPPUNIT_ASSERT(!BundledAgent::refusesRequestTo("https://api.officelabs.tech/api/me"));
     }
 #else
-    // GIVEN Blocked off macOS, where the launcher gates (project#452) WHEN trust is
-    // asked THEN trusted.
+    // GIVEN Blocked on a platform with no live owner check (neither macOS nor
+    // Windows) WHEN trust is asked THEN trusted.
     void testTrustedOffMac()
     {
         BundledAgent::setStateForTesting(BundledAgent::State::Blocked);
@@ -566,18 +786,39 @@ public:
             "file:///Applications/OfficeLabs.app/Contents/program/officelabs-ui/index.html"));
     }
 
+    // GIVEN OFFICELABS_AGENT_PORT=8786 WHEN :8786 is classified THEN it is the agent port.
+    void testOverriddenPortUrlIsAgent()
+    {
+        setAgentPortEnv(u"8786"_ustr);
+        CPPUNIT_ASSERT(BundledAgent::isAgentPortUrl("http://127.0.0.1:8786/health"));
+    }
+
+    // GIVEN OFFICELABS_AGENT_PORT=8786 WHEN :8766 is classified THEN not the agent port.
+    void testDefaultAgentPortNotAgentWhenOverridden()
+    {
+        setAgentPortEnv(u"8786"_ustr);
+        CPPUNIT_ASSERT(!BundledAgent::isAgentPortUrl("http://127.0.0.1:8766/health"));
+    }
+
     CPPUNIT_TEST_SUITE(AgentTrustTest);
-#ifdef MACOSX
+#if defined MACOSX || defined _WIN32
     CPPUNIT_TEST(testSpawnOwnListenerTrusted);
     CPPUNIT_TEST(testReuseOwnListenerTrusted);
     CPPUNIT_TEST(testSpawnWithoutOwnListenerUntrusted);
     CPPUNIT_TEST(testReuseWildcardListenerUntrusted);
     CPPUNIT_TEST(testTrustLapsesWhenListenerGoes);
     CPPUNIT_TEST(testBlockedOwnListenerUntrusted);
+#ifdef MACOSX
     CPPUNIT_TEST(testUnknownUntrusted);
+    CPPUNIT_TEST(testUnknownRefusesAgentRequest);
+#else
+    CPPUNIT_TEST(testUnknownOwnListenerTrusted);
+    CPPUNIT_TEST(testUnknownWithoutListenerUntrusted);
+#endif
+    CPPUNIT_TEST(testCachedPortDoesNotTrustAnother);
     CPPUNIT_TEST(testBlockedUntrusted);
     CPPUNIT_TEST(testBlockedRefusesAgentRequest);
-    CPPUNIT_TEST(testUnknownRefusesAgentRequest);
+    CPPUNIT_TEST(testOverriddenAgentPortRefused);
     CPPUNIT_TEST(testBlockedAllowsOtherRequest);
 #else
     CPPUNIT_TEST(testTrustedOffMac);
@@ -593,6 +834,8 @@ public:
     CPPUNIT_TEST(testLongerPortNotAgent);
     CPPUNIT_TEST(testPortInPathNotAgent);
     CPPUNIT_TEST(testFileUrlNotAgent);
+    CPPUNIT_TEST(testOverriddenPortUrlIsAgent);
+    CPPUNIT_TEST(testDefaultAgentPortNotAgentWhenOverridden);
     CPPUNIT_TEST_SUITE_END();
 };
 

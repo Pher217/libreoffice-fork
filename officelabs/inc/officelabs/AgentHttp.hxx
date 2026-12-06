@@ -13,6 +13,7 @@
 #ifndef INCLUDED_OFFICELABS_AGENTHTTP_HXX
 #define INCLUDED_OFFICELABS_AGENTHTTP_HXX
 
+#include <officelabs/BundledAgent.hxx>
 #include <officelabs/officelabsdllapi.h>
 #include <rtl/string.hxx>
 
@@ -31,10 +32,8 @@ struct AgentResponse
 /// An extra header as (name, value); joined as "name: value".
 using AgentHttpHeader = std::pair<OString, OString>;
 
-/// Where the agent listens, built from a PORT only -- never a full URL. See
-/// AgentHttp.cxx for why a URL was rejected.
-/// The agent port: OFFICELABS_AGENT_PORT when valid, else 8766.
-OFFICELABS_DLLPUBLIC sal_uInt16 agentPort();
+/// Where the agent listens, built from a PORT only (agentPort(), BundledAgent.hxx) --
+/// never a full URL. See AgentHttp.cxx for why a URL was rejected.
 OFFICELABS_DLLPUBLIC OString agentBase();
 
 /// One loopback request to the agent.

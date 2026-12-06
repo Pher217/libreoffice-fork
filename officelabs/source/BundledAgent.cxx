@@ -2,6 +2,8 @@
 
 #include <officelabs/BundledAgent.hxx>
 
+#include <osl/process.h>
+#include <rtl/ustring.hxx>
 #include <sal/log.hxx>
 
 #include <boost/property_tree/json_parser.hpp>
@@ -167,7 +169,28 @@ bool isListenerOwnedBy(std::uint16_t nPort, uid_t uid)
     }
     return false;
 }
+#elif defined _WIN32
+bool isListenerOwnedBy(std::uint16_t, void*) { return true; }
 #endif
+
+sal_uInt16 agentPort()
+{
+    OUString sEnv;
+    if (osl_getEnvironment(u"OFFICELABS_AGENT_PORT"_ustr.pData, &sEnv.pData) == osl_Process_E_None
+        && !sEnv.isEmpty())
+    {
+        bool bDigits = sEnv.getLength() <= 5;
+        for (sal_Int32 i = 0; bDigits && i < sEnv.getLength(); ++i)
+            bDigits = sEnv[i] >= '0' && sEnv[i] <= '9';
+
+        const sal_Int32 nPort = bDigits ? sEnv.toInt32() : 0;
+        if (nPort > 0 && nPort <= 65535)
+            return static_cast<sal_uInt16>(nPort);
+
+        SAL_WARN("officelabs.cef", "ignoring an invalid OFFICELABS_AGENT_PORT");
+    }
+    return 8766;
+}
 
 std::vector<std::string> buildEnv(const std::map<std::string, std::string>& cfg)
 {
