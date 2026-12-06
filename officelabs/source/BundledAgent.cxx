@@ -2,6 +2,8 @@
 
 #include <officelabs/BundledAgent.hxx>
 
+#include <osl/process.h>
+#include <rtl/ustring.hxx>
 #include <sal/log.hxx>
 
 #include <boost/property_tree/json_parser.hpp>
@@ -12,6 +14,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <sstream>
 
 #ifdef MACOSX
@@ -34,6 +37,12 @@
 #include <unistd.h>
 
 extern char** environ;
+#elif defined _WIN32
+#include <prewin.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <postwin.h>
 #endif
 
 namespace officelabs {
@@ -167,7 +176,118 @@ bool isListenerOwnedBy(std::uint16_t nPort, uid_t uid)
     }
     return false;
 }
+#elif defined _WIN32
+namespace {
+
+/// A TCP listener table for nFamily, or an empty buffer when it cannot be read.
+std::vector<unsigned char> listenerTable(ULONG nFamily)
+{
+    std::vector<unsigned char> aBuf;
+    DWORD nSize = 0;
+    // The table can grow between the size query and the read.
+    for (int i = 0; i < 4; ++i)
+    {
+        const DWORD rc = ::GetExtendedTcpTable(aBuf.empty() ? nullptr : aBuf.data(), &nSize,
+                                               FALSE, nFamily, TCP_TABLE_OWNER_PID_LISTENER, 0);
+        if (rc == NO_ERROR)
+            return aBuf;
+        if (rc != ERROR_INSUFFICIENT_BUFFER)
+            break;
+        aBuf.resize(nSize);
+    }
+    return {};
+}
+
+/// The port of a table row: network byte order in the low 16 bits of dwLocalPort.
+std::uint16_t rowPort(DWORD nLocalPort)
+{
+    const auto* p = reinterpret_cast<const unsigned char*>(&nLocalPort);
+    return static_cast<std::uint16_t>(p[0] << 8 | p[1]);
+}
+
+bool isProcessOwnedBy(DWORD nPid, PSID pUserSid)
+{
+    HANDLE hProcess = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, nPid);
+    if (!hProcess)
+        return false;
+    HANDLE hToken = nullptr;
+    const BOOL bToken = ::OpenProcessToken(hProcess, TOKEN_QUERY, &hToken);
+    ::CloseHandle(hProcess);
+    if (!bToken)
+        return false;
+    DWORD nSize = 0;
+    ::GetTokenInformation(hToken, TokenUser, nullptr, 0, &nSize);
+    std::vector<unsigned char> aUser(nSize);
+    const bool bOwned
+        = nSize > 0 && ::GetTokenInformation(hToken, TokenUser, aUser.data(), nSize, &nSize)
+          && ::EqualSid(reinterpret_cast<TOKEN_USER*>(aUser.data())->User.Sid, pUserSid);
+    ::CloseHandle(hToken);
+    return bOwned;
+}
+
+} // namespace
+
+bool isListenerOwnedBy(std::uint16_t nPort, void* pUserSid)
+{
+    std::vector<DWORD> aPids;
+
+    const std::vector<unsigned char> aTable4 = listenerTable(AF_INET);
+    if (aTable4.empty())
+        return false;
+    const auto* pTable4 = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(aTable4.data());
+    for (DWORD i = 0; i < pTable4->dwNumEntries; ++i)
+    {
+        const MIB_TCPROW_OWNER_PID& rRow = pTable4->table[i];
+        if (rowPort(rRow.dwLocalPort) != nPort)
+            continue;
+        const auto* pAddr = reinterpret_cast<const unsigned char*>(&rRow.dwLocalAddr);
+        if (!(pAddr[0] == 127 && pAddr[1] == 0 && pAddr[2] == 0 && pAddr[3] == 1))
+            return false;
+        aPids.push_back(rRow.dwOwningPid);
+    }
+
+    const std::vector<unsigned char> aTable6 = listenerTable(AF_INET6);
+    if (aTable6.empty())
+        return false;
+    const auto* pTable6 = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(aTable6.data());
+    for (DWORD i = 0; i < pTable6->dwNumEntries; ++i)
+    {
+        const MIB_TCP6ROW_OWNER_PID& rRow = pTable6->table[i];
+        if (rowPort(rRow.dwLocalPort) != nPort)
+            continue;
+        static const unsigned char aLoopback6[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+        if (std::memcmp(rRow.ucLocalAddr, aLoopback6, sizeof aLoopback6) != 0)
+            return false;
+        aPids.push_back(rRow.dwOwningPid);
+    }
+
+    if (aPids.empty())
+        return false;
+    for (const DWORD nPid : aPids)
+        if (!isProcessOwnedBy(nPid, static_cast<PSID>(pUserSid)))
+            return false;
+    return true;
+}
 #endif
+
+sal_uInt16 agentPort()
+{
+    OUString sEnv;
+    if (osl_getEnvironment(u"OFFICELABS_AGENT_PORT"_ustr.pData, &sEnv.pData) == osl_Process_E_None
+        && !sEnv.isEmpty())
+    {
+        bool bDigits = sEnv.getLength() <= 5;
+        for (sal_Int32 i = 0; bDigits && i < sEnv.getLength(); ++i)
+            bDigits = sEnv[i] >= '0' && sEnv[i] <= '9';
+
+        const sal_Int32 nPort = bDigits ? sEnv.toInt32() : 0;
+        if (nPort > 0 && nPort <= 65535)
+            return static_cast<sal_uInt16>(nPort);
+
+        SAL_WARN("officelabs.cef", "ignoring an invalid OFFICELABS_AGENT_PORT");
+    }
+    return 8766;
+}
 
 std::vector<std::string> buildEnv(const std::map<std::string, std::string>& cfg)
 {
@@ -460,26 +580,62 @@ void stop() {}
 
 #endif
 
-bool isAgentTrustedOn(std::uint16_t nPort)
+#if defined MACOSX || defined _WIN32
+namespace {
+
+// The last positive owner check: port << 48 | milliseconds of steady_clock, in one
+// atomic so a reader never pairs one port with another check's time (fork#121, LOW 1).
+std::atomic<std::uint64_t> g_nTrustedAt{ 0 };
+constexpr std::uint64_t TRUST_TIME_MASK = (std::uint64_t(1) << 48) - 1;
+constexpr std::uint64_t TRUST_TTL_MS = 1000;
+
+bool isListenerOurs(std::uint16_t nPort)
 {
 #ifdef MACOSX
+    return isListenerOwnedBy(nPort, ::getuid());
+#else
+    HANDLE hToken = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &hToken))
+        return false;
+    DWORD nSize = 0;
+    ::GetTokenInformation(hToken, TokenUser, nullptr, 0, &nSize);
+    std::vector<unsigned char> aUser(nSize);
+    const bool bRead
+        = nSize > 0 && ::GetTokenInformation(hToken, TokenUser, aUser.data(), nSize, &nSize);
+    ::CloseHandle(hToken);
+    return bRead
+           && isListenerOwnedBy(nPort, reinterpret_cast<TOKEN_USER*>(aUser.data())->User.Sid);
+#endif
+}
+
+} // namespace
+#endif
+
+bool isAgentTrustedOn(std::uint16_t nPort)
+{
+#if defined MACOSX || defined _WIN32
     const State eState = g_eState.load();
+#ifdef MACOSX
     if (eState != State::Spawn && eState != State::Reuse)
         return false;
-    // The decision alone is a check-then-use: a squatter can bind before our spawned
-    // agent does, or replace an agent that exited. The owner scan costs ~3 ms, and the
-    // sidebar sends dozens of requests, so a positive result is kept for 1 s.
-    using Clock = std::chrono::steady_clock;
-    static std::atomic<std::uint16_t> s_nOkPort{ 0 };
-    static std::atomic<Clock::rep> s_nOkAt{ 0 };
-    const Clock::rep nNow = Clock::now().time_since_epoch().count();
-    const Clock::rep nTtl = std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(1)).count();
-    if (s_nOkPort.load() == nPort && nNow - s_nOkAt.load() < nTtl)
-        return true;
-    if (!isListenerOwnedBy(nPort, ::getuid()))
+#else
+    if (eState == State::Blocked)
         return false;
-    s_nOkAt.store(nNow);
-    s_nOkPort.store(nPort);
+#endif
+    // The decision alone is a check-then-use: a squatter can bind before our agent
+    // does, or replace an agent that exited. The owner scan takes milliseconds and the
+    // sidebar sends dozens of requests, so a positive result is kept for 1 s.
+    const std::uint64_t nNow
+        = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count())
+          & TRUST_TIME_MASK;
+    const std::uint64_t nCached = g_nTrustedAt.load();
+    if ((nCached >> 48) == nPort && ((nNow - nCached) & TRUST_TIME_MASK) < TRUST_TTL_MS)
+        return true;
+    if (!isListenerOurs(nPort))
+        return false;
+    g_nTrustedAt.store(std::uint64_t(nPort) << 48 | nNow);
     return true;
 #else
     (void)nPort;
@@ -487,7 +643,7 @@ bool isAgentTrustedOn(std::uint16_t nPort)
 #endif
 }
 
-bool isAgentTrusted() { return isAgentTrustedOn(AGENT_PORT); }
+bool isAgentTrusted() { return isAgentTrustedOn(agentPort()); }
 
 bool isAgentPortUrl(std::string_view rUrl)
 {
@@ -514,12 +670,18 @@ bool isAgentPortUrl(std::string_view rUrl)
             return false;
         nPort = nPort * 10 + static_cast<unsigned>(c - '0');
     }
-    return nPort == AGENT_PORT;
+    return nPort == agentPort();
 }
 
 bool refusesRequestTo(std::string_view rUrl) { return isAgentPortUrl(rUrl) && !isAgentTrusted(); }
 
-void setStateForTesting(State eState) { g_eState.store(eState); }
+void setStateForTesting(State eState)
+{
+    g_eState.store(eState);
+#if defined MACOSX || defined _WIN32
+    g_nTrustedAt.store(0);
+#endif
+}
 
 } // namespace BundledAgent
 

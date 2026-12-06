@@ -13,6 +13,7 @@
 #define INCLUDED_OFFICELABS_BUNDLEDAGENT_HXX
 
 #include <officelabs/officelabsdllapi.h>
+#include <sal/types.h>
 
 #include <cstdint>
 #include <map>
@@ -62,7 +63,18 @@ OFFICELABS_DLLPUBLIC bool isReusableAgentHealth(std::string_view body,
 /// a listener no process of uid holds reads as false. It is the holding process's
 /// uid that counts: libproc reports no socket owner (soi_stat.vst_uid reads 0).
 OFFICELABS_DLLPUBLIC bool isListenerOwnedBy(std::uint16_t nPort, uid_t uid);
+#elif defined _WIN32
+/// Whether every TCP listener on port nPort, IPv4 and IPv6, is bound to 127.0.0.1 or
+/// ::1 and held by a process whose token user is pUserSid (a PSID), and at least one
+/// exists (project#449). A wildcard or other-address listener on the port, a process
+/// whose token cannot be read, or another user's process all make it false. Read
+/// from GetExtendedTcpTable, so the listener cannot assert it.
+OFFICELABS_DLLPUBLIC bool isListenerOwnedBy(std::uint16_t nPort, void* pUserSid);
 #endif
+
+/// The agent port: OFFICELABS_AGENT_PORT when valid, else 8766. AgentHttp, the
+/// inline fetcher and the WebView gate all ask this, so they guard the same port.
+OFFICELABS_DLLPUBLIC sal_uInt16 agentPort();
 
 /// KEY=VALUE strings for the agent process: defaults, overridden by cfg, plus
 /// HOME (when set) and a minimal PATH.
@@ -89,22 +101,26 @@ OFFICELABS_DLLPUBLIC void ensureStarted();
 /// On macOS: the decision is Spawn or Reuse AND the kernel says this uid holds the
 /// 127.0.0.1:nPort listener (isListenerOwnedBy, a positive result kept for 1 s). The
 /// live check covers a squatter that bound before our spawned agent, and an agent
-/// that died and was replaced. Off macOS always true: the launcher decides there
-/// before soffice starts (project#452).
+/// that died and was replaced. On Windows: the decision is not Blocked AND every
+/// listener on nPort is this user's, on loopback (isListenerOwnedBy, same 1 s cache).
+/// ensureStarted() decides nothing there, so Unknown counts: the launcher gates
+/// before soffice starts (project#452), but a pinned taskbar entry or a direct
+/// soffice.exe start skips it, so the live check is what holds. Elsewhere always true.
 OFFICELABS_DLLPUBLIC bool isAgentTrustedOn(std::uint16_t nPort);
 
-/// isAgentTrustedOn(8766).
+/// isAgentTrustedOn(agentPort()).
 OFFICELABS_DLLPUBLIC bool isAgentTrusted();
 
-/// Whether rUrl (scheme://authority...) names port 8766, the agent's port, whatever the
-/// host: a name that resolves to loopback reaches the same listener as 127.0.0.1.
+/// Whether rUrl (scheme://authority...) names agentPort(), whatever the host: a name
+/// that resolves to loopback reaches the same listener as 127.0.0.1.
 OFFICELABS_DLLPUBLIC bool isAgentPortUrl(std::string_view rUrl);
 
 /// Whether a WebView request to rUrl must be cancelled: it is for the agent port and
 /// the agent is not trusted.
 OFFICELABS_DLLPUBLIC bool refusesRequestTo(std::string_view rUrl);
 
-/// TEST ONLY: overrides the published decision. Production code never calls this.
+/// TEST ONLY: overrides the published decision and drops the cached owner check.
+/// Production code never calls this.
 OFFICELABS_DLLPUBLIC void setStateForTesting(State eState);
 
 /// Stops the agent only if ensureStarted() spawned it. Idempotent.

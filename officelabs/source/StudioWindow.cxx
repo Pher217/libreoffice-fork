@@ -239,7 +239,8 @@ public:
     /// on every call. Until BundledAgent decided Spawn or Reuse, whatever holds the
     /// port may be another user's agent or a squatter, so the request never leaves
     /// the browser (project#449). Gated here, not in the page, so no page code can
-    /// route around it.
+    /// route around it. Service-worker requests skip this client handler; the UI
+    /// registers none (fork#121 review, LOW 4).
     ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser> /*browser*/,
                                      CefRefPtr<CefFrame> /*frame*/,
                                      CefRefPtr<CefRequest> request,
