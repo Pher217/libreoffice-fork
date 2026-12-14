@@ -45,6 +45,10 @@ struct StartCenterAccountView
     StartCenterAccountAction eAction = StartCenterAccountAction::None;
     /// Only set while pending: the page the user confirms the grant on.
     std::string aVerificationUrl;
+    /// Only set when signed in: the e-mail or the plan has not arrived yet (the
+    /// agent may answer signed_in before it has fetched the account), so the
+    /// widget keeps polling for a bounded number of polls.
+    bool bIncomplete = false;
 };
 
 /// Maps an agent response to the entry. Anything that is not a well-formed

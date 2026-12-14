@@ -49,6 +49,11 @@ const sal_uInt64 PENDING_POLL_MS = 2000;
 // without waiting for a focus event.
 const sal_uInt64 UNREACHABLE_RETRY_MS = 5000;
 
+// A signed_in answer without the e-mail or plan is re-read at the pending
+// interval, at most this many times (~20 s), so an offline account that never
+// carries them does not poll forever.
+const sal_uInt32 INCOMPLETE_POLL_LIMIT = 10;
+
 const long STATUS_TIMEOUT_SECONDS = 2;
 const long CANCEL_TIMEOUT_SECONDS = 5;
 // Start and sign-out make a cloud call on the agent side (authClient.ts uses 15 s).
@@ -95,6 +100,8 @@ private:
     // A worker's result is applied only if nothing the user did has happened
     // since it was issued; a poll answered after a click would show stale state.
     sal_uInt32 m_nEpoch = 0;
+    // Polls spent on a signed-in answer still missing its e-mail or plan.
+    sal_uInt32 m_nIncompletePolls = 0;
     bool m_bStatusInFlight = false;
     // Worker results arrive as posted events that may outlive this object. They
     // check this flag (shared, VCL-thread only) before touching it.
@@ -260,6 +267,9 @@ void StartCenterAccountWidget::apply(const StartCenterAccountView& rView)
     m_xButton->set_sensitive(true);
     m_eAction = rView.eAction;
 
+    if (rView.eState != StartCenterAccountState::SignedIn || !rView.bIncomplete)
+        m_nIncompletePolls = 0;
+
     switch (rView.eState)
     {
         case StartCenterAccountState::Pending:
@@ -270,8 +280,17 @@ void StartCenterAccountWidget::apply(const StartCenterAccountView& rView)
             m_aTimer.SetTimeout(UNREACHABLE_RETRY_MS);
             m_aTimer.Start();
             break;
-        case StartCenterAccountState::SignedOut:
         case StartCenterAccountState::SignedIn:
+            if (rView.bIncomplete && m_nIncompletePolls < INCOMPLETE_POLL_LIMIT)
+            {
+                ++m_nIncompletePolls;
+                m_aTimer.SetTimeout(PENDING_POLL_MS);
+                m_aTimer.Start();
+            }
+            else
+                m_aTimer.Stop();
+            break;
+        case StartCenterAccountState::SignedOut:
             m_aTimer.Stop();
             break;
     }
