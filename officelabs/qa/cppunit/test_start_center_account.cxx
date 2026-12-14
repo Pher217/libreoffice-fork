@@ -145,6 +145,40 @@ public:
         CPPUNIT_ASSERT_EQUAL(std::string("Signed in"), aView.aLabel);
     }
 
+    // GIVEN a signed_in answer with a plan but no e-mail (the first poll can
+    // land before the agent has fetched the account) WHEN mapped
+    // THEN the view is incomplete, so the widget keeps polling.
+    void testSignedInWithoutEmailIsIncomplete()
+    {
+        const StartCenterAccountView aView
+            = mapAuthStatus(200, R"({"state":"signed_in","plan_tier":"pro"})");
+        CPPUNIT_ASSERT(aView.bIncomplete);
+    }
+
+    // GIVEN a signed_in answer with an e-mail but no plan WHEN mapped
+    // THEN the view is incomplete.
+    void testSignedInWithoutPlanIsIncomplete()
+    {
+        const StartCenterAccountView aView
+            = mapAuthStatus(200, R"({"state":"signed_in","email":"a@b.ch"})");
+        CPPUNIT_ASSERT(aView.bIncomplete);
+    }
+
+    // GIVEN a signed_in answer with e-mail and plan WHEN mapped
+    // THEN the view is complete.
+    void testSignedInWithEmailAndPlanIsComplete()
+    {
+        const StartCenterAccountView aView = mapAuthStatus(
+            200, R"({"state":"signed_in","email":"a@b.ch","plan_tier":"pro"})");
+        CPPUNIT_ASSERT(!aView.bIncomplete);
+    }
+
+    // GIVEN a signed-out answer WHEN mapped THEN the view is not incomplete.
+    void testOtherStatesAreNotIncomplete()
+    {
+        CPPUNIT_ASSERT(!mapAuthStatus(200, R"({"state":"signed_out"})").bIncomplete);
+    }
+
     // GIVEN an account the agent holds while the cloud is unreachable (offline)
     // WHEN mapped THEN it still reads as signed in, with the e-mail shown.
     void testOfflineKeepsTheAccountVisible()
@@ -267,6 +301,10 @@ public:
     CPPUNIT_TEST(testPlanIsShownInDisplayCase);
     CPPUNIT_TEST(testSignedInWithoutPlanHasEmptySublabel);
     CPPUNIT_TEST(testSignedInWithoutEmailFallsBack);
+    CPPUNIT_TEST(testSignedInWithoutEmailIsIncomplete);
+    CPPUNIT_TEST(testSignedInWithoutPlanIsIncomplete);
+    CPPUNIT_TEST(testSignedInWithEmailAndPlanIsComplete);
+    CPPUNIT_TEST(testOtherStatesAreNotIncomplete);
     CPPUNIT_TEST(testOfflineKeepsTheAccountVisible);
     CPPUNIT_TEST(testConnectionFailureIsUnreachable);
     CPPUNIT_TEST(testUnreachableCopy);

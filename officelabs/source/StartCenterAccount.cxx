@@ -98,6 +98,7 @@ StartCenterAccountView mapAuthStatus(long nHttpStatus, std::string_view aBody)
         const std::string aPlan = field(aTree, "plan_tier");
         if (!aPlan.empty())
             aView.aSublabel = "Plan: " + displayPlan(aPlan);
+        aView.bIncomplete = aEmail.empty() || aPlan.empty();
         aView.aButton = "Sign out";
         aView.eAction = StartCenterAccountAction::SignOut;
         return aView;
