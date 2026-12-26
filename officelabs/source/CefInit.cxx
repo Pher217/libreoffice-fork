@@ -330,13 +330,10 @@ bool CefInit::initialize()
 
     SAL_INFO("officelabs.cef", "Initializing CEF with subprocess: " << utf8Path);
 
-    // Browser-process app. On macOS this provides the external message-pump
-    // integration (OnScheduleMessagePumpWork). On Windows CEF runs its own UI
-    // thread, so no browser app is needed and the pointer stays null.
-    CefRefPtr<CefApp> browserApp;
-#ifdef MACOSX
-    browserApp = new OfficelabsBrowserApp();
-#endif
+    // Browser-process app. It turns off the browser's own network services, and
+    // on macOS it provides the external message-pump integration
+    // (OnScheduleMessagePumpWork). On Windows CEF runs its own UI thread.
+    CefRefPtr<CefApp> browserApp = new OfficelabsBrowserApp();
 
     bool bCefInitOk = CefInitialize(main_args, settings, browserApp, nullptr);
     if (!bCefInitOk)

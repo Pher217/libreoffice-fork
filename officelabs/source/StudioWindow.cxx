@@ -10,6 +10,7 @@
 
 #include <officelabs/TrustedUrl.hxx>
 #include <officelabs/BundledAgent.hxx>
+#include <officelabs/OfficelabsBrowserApp.hxx>
 #include <officelabs/WebViewMessageHandler.hxx>
 #include <officelabs/WebViewPanel.hxx>
 
@@ -246,6 +247,8 @@ public:
                                      CefRefPtr<CefRequest> request,
                                      CefRefPtr<CefCallback> /*callback*/) override
     {
+        if (refusesBrowserRequest(request))
+            return RV_CANCEL;
         if (BundledAgent::refusesRequestTo(request->GetURL().ToString()))
         {
             static std::once_flag aWarnOnce;

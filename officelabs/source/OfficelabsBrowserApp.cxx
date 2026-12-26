@@ -9,9 +9,20 @@
 
 #ifdef HAVE_FEATURE_CEF
 
+#include <officelabs/BrowserConnections.hxx>
+#include <officelabs/BundledAgent.hxx>
 #include <officelabs/OfficelabsBrowserApp.hxx>
+#include <officelabs/TrustedUrl.hxx>
 
+#include <include/base/cef_logging.h>
 #include <include/cef_app.h>
+#include <include/cef_preference.h>
+#include <include/cef_request_context.h>
+
+#include <cstdlib>
+#include <mutex>
+#include <set>
+#include <string>
 
 #ifdef MACOSX
 #include <atomic>
@@ -77,6 +88,74 @@ void officelabsHeartbeatPump()
 #endif // MACOSX
 
 namespace officelabs {
+
+namespace {
+
+/// Not LOGSEVERITY_WARNING: that is the value for CefSettings, and here it means
+/// "fatal", which ends the process.
+void logToBrowserLog(int nLine, const std::string& rText)
+{
+    cef_log("OfficelabsBrowserApp.cxx", nLine, cef::logging::LOG_WARNING, rText.c_str());
+}
+
+} // anonymous namespace
+
+void OfficelabsBrowserApp::OnBeforeCommandLineProcessing(const CefString& process_type,
+                                                         CefRefPtr<CefCommandLine> command_line)
+{
+    if (!process_type.empty())
+        return;
+#ifdef MACOSX
+    command_line->AppendSwitch("use-mock-keychain");
+#endif
+    for (const BrowserSwitch& rSwitch : browserSwitches())
+    {
+        if (rSwitch.sValue.empty())
+            command_line->AppendSwitch(rSwitch.sName);
+        else
+            command_line->AppendSwitchWithValue(rSwitch.sName, rSwitch.sValue);
+    }
+    command_line->AppendSwitchWithValue(
+        "disable-features",
+        disabledBrowserFeatures(command_line->GetSwitchValue("disable-features").ToString()));
+    const char* pDevUrl = std::getenv("OFFICELABS_UI_DEV_URL");
+    command_line->AppendSwitchWithValue("host-resolver-rules",
+                                        hostResolverRules(pDevUrl ? pDevUrl : ""));
+}
+
+void OfficelabsBrowserApp::OnContextInitialized()
+{
+    for (const BrowserPreference& rPreference : browserPreferences())
+    {
+        CefRefPtr<CefValue> pValue = CefValue::Create();
+        if (rPreference.sText.empty())
+            pValue->SetBool(rPreference.bOn);
+        else
+            pValue->SetString(rPreference.sText);
+
+        CefRefPtr<CefPreferenceManager> pStore = CefPreferenceManager::GetGlobalPreferenceManager();
+        if (!pStore->HasPreference(rPreference.sName))
+            pStore = CefRequestContext::GetGlobalContext();
+        CefString sError;
+        if (!pStore->SetPreference(rPreference.sName, pValue, sError))
+            logToBrowserLog(__LINE__, "preference not set: " + rPreference.sName);
+    }
+}
+
+bool refusesBrowserRequest(const CefRefPtr<CefRequest>& rRequest)
+{
+    const std::string sUrl = rRequest->GetURL().ToString();
+    if (isLocalBrowserRequest(sUrl, agentPort()) || isTrustedUiUrl(OUString::fromUtf8(sUrl)))
+        return false;
+
+    static std::mutex aMutex;
+    static std::set<std::string> aLogged;
+    std::scoped_lock aGuard(aMutex);
+    const std::string sHost = hostForLog(sUrl);
+    if (aLogged.size() < 100 && aLogged.insert(sHost).second)
+        logToBrowserLog(__LINE__, "refused a connection to " + sHost);
+    return true;
+}
 
 void OfficelabsBrowserApp::OnScheduleMessagePumpWork(int64_t delay_ms)
 {

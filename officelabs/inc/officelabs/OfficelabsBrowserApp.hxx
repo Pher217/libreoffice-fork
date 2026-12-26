@@ -28,10 +28,12 @@
 #include <include/cef_app.h>
 #include <include/cef_browser_process_handler.h>
 #include <include/cef_command_line.h>
+#include <include/cef_request.h>
 
 namespace officelabs {
 
-// Browser-process application handler. Owns the external message-pump
+// Browser-process application handler. Turns off the browser's own network
+// services (see BrowserConnections.hxx) and owns the external message-pump
 // integration on macOS via OnScheduleMessagePumpWork(). The coalescing state
 // is a file-static in OfficelabsBrowserApp.cxx (there is exactly one
 // browser-process app instance for the process lifetime, and the mac dispatch
@@ -56,20 +58,16 @@ public:
     // SecKeychainSearchCopyNext under cef_initialize, second thread in
     // ClientSession::decrypt). The sidebar stores no OS-encrypted secrets, so
     // the mock keychain is correct here, not just expedient.
+    //
+    // All platforms: the switches from BrowserConnections.hxx.
     void OnBeforeCommandLineProcessing(
         const CefString& process_type,
-        CefRefPtr<CefCommandLine> command_line) override
-    {
-#ifdef MACOSX
-        if (process_type.empty())
-            command_line->AppendSwitch("use-mock-keychain");
-#else
-        (void)process_type;
-        (void)command_line;
-#endif
-    }
+        CefRefPtr<CefCommandLine> command_line) override;
 
     // CefBrowserProcessHandler
+    // The preferences from BrowserConnections.hxx, before the first page.
+    void OnContextInitialized() override;
+
     // Called by CEF (external_message_pump mode) to request that CEF work be
     // pumped after |delay_ms| milliseconds. Implemented in
     // OfficelabsBrowserApp.cxx; on mac it hops to the AppKit main thread via
@@ -79,6 +77,10 @@ public:
 private:
     IMPLEMENT_REFCOUNTING(OfficelabsBrowserApp);
 };
+
+/// Whether a page may not load this. Allowed are our own page and the local
+/// service. A refused host goes into the browser's log, once and without a path.
+bool refusesBrowserRequest(const CefRefPtr<CefRequest>& rRequest);
 
 // Start/stop the 30Hz CefDoMessageLoopWork heartbeat (mac only; no-op
 // elsewhere). Call Start after a successful CefInitialize() and Stop before
