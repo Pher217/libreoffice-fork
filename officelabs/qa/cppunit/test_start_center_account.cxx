@@ -287,6 +287,40 @@ public:
         CPPUNIT_ASSERT_EQUAL(std::string("Signed in"), aView.aLabel);
     }
 
+    // GIVEN the user refused the sign-in in the browser WHEN mapped
+    // THEN the entry says so and offers a new sign-in.
+    void testRefusedSignInIsNamedWithRetry()
+    {
+        const StartCenterAccountView aView
+            = mapAuthStatus(200, R"({"state":"signed_out","reason":"denied"})");
+        CPPUNIT_ASSERT(aView.eState == StartCenterAccountState::SignedOut);
+        CPPUNIT_ASSERT_EQUAL(std::string("Sign-in was refused"), aView.aLabel);
+        CPPUNIT_ASSERT_EQUAL(std::string("Try again"), aView.aButton);
+        CPPUNIT_ASSERT(aView.eAction == StartCenterAccountAction::SignIn);
+    }
+
+    // GIVEN the sign-in code ran out WHEN mapped
+    // THEN the entry says so and offers a new sign-in.
+    void testExpiredCodeIsNamedWithRetry()
+    {
+        const StartCenterAccountView aView
+            = mapAuthStatus(200, R"({"state":"signed_out","reason":"expired"})");
+        CPPUNIT_ASSERT(aView.eState == StartCenterAccountState::SignedOut);
+        CPPUNIT_ASSERT_EQUAL(std::string("Sign-in code expired"), aView.aLabel);
+        CPPUNIT_ASSERT_EQUAL(std::string("Try again"), aView.aButton);
+        CPPUNIT_ASSERT(aView.eAction == StartCenterAccountAction::SignIn);
+    }
+
+    // GIVEN the user cancelled the sign-in WHEN mapped
+    // THEN the entry is the plain invitation to sign in.
+    void testCancelledSignInShowsThePlainInvitation()
+    {
+        const StartCenterAccountView aView
+            = mapAuthStatus(200, R"({"state":"signed_out","reason":"cancelled"})");
+        CPPUNIT_ASSERT_EQUAL(std::string("Sign in to OfficeLabs"), aView.aLabel);
+        CPPUNIT_ASSERT_EQUAL(std::string("Sign in"), aView.aButton);
+    }
+
     CPPUNIT_TEST_SUITE(StartCenterAccountTest);
     CPPUNIT_TEST(testSignedOutState);
     CPPUNIT_TEST(testSignedOutLabel);
@@ -318,6 +352,9 @@ public:
     CPPUNIT_TEST(testErrorStateOffersSignIn);
     CPPUNIT_TEST(testPendingWithoutUrlHasEmptyUrl);
     CPPUNIT_TEST(testNonStringEmailIsIgnored);
+    CPPUNIT_TEST(testRefusedSignInIsNamedWithRetry);
+    CPPUNIT_TEST(testExpiredCodeIsNamedWithRetry);
+    CPPUNIT_TEST(testCancelledSignInShowsThePlainInvitation);
     CPPUNIT_TEST_SUITE_END();
 };
 

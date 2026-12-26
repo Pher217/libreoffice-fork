@@ -23,13 +23,20 @@ StartCenterAccountView unreachable()
     return aView;
 }
 
-StartCenterAccountView signedOut()
+/// The agent's reason says why the last sign-in ended; only a refused one and
+/// an expired code are news to the user.
+StartCenterAccountView signedOut(const std::string& rReason)
 {
     StartCenterAccountView aView;
     aView.eState = StartCenterAccountState::SignedOut;
     aView.aLabel = "Sign in to OfficeLabs";
     aView.aButton = "Sign in";
     aView.eAction = StartCenterAccountAction::SignIn;
+    if (rReason == "denied" || rReason == "expired")
+    {
+        aView.aLabel = rReason == "denied" ? "Sign-in was refused" : "Sign-in code expired";
+        aView.aButton = "Try again";
+    }
     return aView;
 }
 
@@ -74,7 +81,7 @@ StartCenterAccountView mapAuthStatus(long nHttpStatus, std::string_view aBody)
     const std::string aState = field(aTree, "state");
 
     if (aState == "signed_out" || aState == "error")
-        return signedOut();
+        return signedOut(field(aTree, "reason"));
 
     if (aState == "pending")
     {
