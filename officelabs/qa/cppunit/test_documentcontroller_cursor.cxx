@@ -21,6 +21,7 @@
 #include <com/sun/star/beans/XPropertySet.hpp>
 #include <com/sun/star/container/XEnumeration.hpp>
 #include <com/sun/star/container/XEnumerationAccess.hpp>
+#include <com/sun/star/container/XIndexAccess.hpp>
 #include <com/sun/star/document/XRedlinesSupplier.hpp>
 #include <com/sun/star/document/XUndoManager.hpp>
 #include <com/sun/star/document/XUndoManagerSupplier.hpp>
@@ -28,6 +29,8 @@
 #include <com/sun/star/frame/XStorable.hpp>
 #include <com/sun/star/lang/XMultiServiceFactory.hpp>
 #include <com/sun/star/sheet/XSpreadsheetDocument.hpp>
+#include <com/sun/star/sheet/XSpreadsheets.hpp>
+#include <com/sun/star/table/XCellRange.hpp>
 #include <com/sun/star/text/ControlCharacter.hpp>
 #include <com/sun/star/text/XText.hpp>
 #include <com/sun/star/text/XTextContent.hpp>
@@ -36,6 +39,7 @@
 #include <com/sun/star/text/XTextRange.hpp>
 #include <com/sun/star/text/XTextViewCursor.hpp>
 #include <com/sun/star/text/XTextViewCursorSupplier.hpp>
+#include <com/sun/star/view/XSelectionSupplier.hpp>
 
 #include <officelabs/DocumentController.hxx>
 #include <officelabs/InlineCompletionEligibility.hxx>
@@ -672,6 +676,125 @@ public:
         CPPUNIT_ASSERT_EQUAL(OUString(), aController.getApplicationType());
     }
 
+    /// The RuntimeUID as any UNO client reads it.
+    static OUString runtimeUid(const Reference<lang::XComponent>& xDocument)
+    {
+        Reference<beans::XPropertySet> xProps(xDocument, UNO_QUERY_THROW);
+        return xProps->getPropertyValue(u"RuntimeUID"_ustr).get<OUString>();
+    }
+
+    // GIVEN a Writer document saved to disk
+    // WHEN it is bound through setDocument alone
+    // THEN getDocumentUid is the RuntimeUID that a UNO client reads.
+    void testDocumentUid_savedWriterDocument()
+    {
+        loadFromURL(u"private:factory/swriter"_ustr);
+        Reference<frame::XStorable> xStorable(mxComponent, UNO_QUERY_THROW);
+        xStorable->storeAsURL(maTempFile.GetURL(),
+                              { comphelper::makePropertyValue(u"FilterName"_ustr,
+                                                              u"writer8"_ustr) });
+
+        officelabs::DocumentController aController;
+        aController.setDocument(Reference<text::XTextDocument>(mxComponent, UNO_QUERY_THROW));
+
+        CPPUNIT_ASSERT_EQUAL(runtimeUid(mxComponent), aController.getDocumentUid());
+    }
+
+    // GIVEN a Calc document saved to disk
+    // WHEN it is bound through setCalcDocument alone
+    // THEN getDocumentUid is the RuntimeUID that a UNO client reads.
+    void testDocumentUid_savedCalcDocument()
+    {
+        loadFromURL(u"private:factory/scalc"_ustr);
+        Reference<frame::XStorable> xStorable(mxComponent, UNO_QUERY_THROW);
+        xStorable->storeAsURL(maTempFile.GetURL(),
+                              { comphelper::makePropertyValue(u"FilterName"_ustr,
+                                                              u"calc8"_ustr) });
+
+        officelabs::DocumentController aController;
+        aController.setCalcDocument(
+            Reference<sheet::XSpreadsheetDocument>(mxComponent, UNO_QUERY_THROW));
+
+        CPPUNIT_ASSERT_EQUAL(runtimeUid(mxComponent), aController.getDocumentUid());
+    }
+
+    // GIVEN a document that was never saved and has no url
+    // WHEN it is bound
+    // THEN getDocumentUid is not empty.
+    void testDocumentUid_unsavedDocument()
+    {
+        loadFromURL(u"private:factory/swriter"_ustr);
+
+        officelabs::DocumentController aController;
+        aController.setDocument(Reference<text::XTextDocument>(mxComponent, UNO_QUERY_THROW));
+
+        CPPUNIT_ASSERT(!aController.getDocumentUid().isEmpty());
+    }
+
+    // GIVEN a bound document
+    // WHEN it is saved under a url with Save As
+    // THEN getDocumentUid stays the same.
+    void testDocumentUid_sameAfterSaveAs()
+    {
+        loadFromURL(u"private:factory/swriter"_ustr);
+        officelabs::DocumentController aController;
+        aController.setDocument(Reference<text::XTextDocument>(mxComponent, UNO_QUERY_THROW));
+        const OUString sBefore = aController.getDocumentUid();
+
+        Reference<frame::XStorable> xStorable(mxComponent, UNO_QUERY_THROW);
+        xStorable->storeAsURL(maTempFile.GetURL(),
+                              { comphelper::makePropertyValue(u"FilterName"_ustr,
+                                                              u"writer8"_ustr) });
+
+        CPPUNIT_ASSERT_EQUAL(sBefore, aController.getDocumentUid());
+    }
+
+    // GIVEN two open documents
+    // WHEN each is bound to a controller
+    // THEN their uids differ.
+    void testDocumentUid_differsBetweenDocuments()
+    {
+        loadFromURL(u"private:factory/swriter"_ustr);
+        mxComponent2 = mxDesktop->loadComponentFromURL(u"private:factory/swriter"_ustr,
+                                                       u"_blank"_ustr, 0, {});
+
+        officelabs::DocumentController aFirst;
+        aFirst.setDocument(Reference<text::XTextDocument>(mxComponent, UNO_QUERY_THROW));
+        officelabs::DocumentController aSecond;
+        aSecond.setDocument(Reference<text::XTextDocument>(mxComponent2, UNO_QUERY_THROW));
+
+        CPPUNIT_ASSERT(aFirst.getDocumentUid() != aSecond.getDocumentUid());
+    }
+
+    // GIVEN a controller bound to a document
+    // WHEN it is rebound to no document
+    // THEN getDocumentUid reads empty.
+    void testDocumentUid_emptyAfterUnbinding()
+    {
+        loadFromURL(u"private:factory/swriter"_ustr);
+
+        officelabs::DocumentController aController;
+        aController.setDocument(Reference<text::XTextDocument>(mxComponent, UNO_QUERY_THROW));
+        aController.setDocument(Reference<text::XTextDocument>());
+
+        CPPUNIT_ASSERT_EQUAL(OUString(), aController.getDocumentUid());
+    }
+
+    // GIVEN a controller that still holds a document
+    // WHEN that document has been closed
+    // THEN getDocumentUid does not throw.
+    void testDocumentUid_closedDocumentDoesNotThrow()
+    {
+        loadFromURL(u"private:factory/swriter"_ustr);
+        officelabs::DocumentController aController;
+        aController.setDocument(Reference<text::XTextDocument>(mxComponent, UNO_QUERY_THROW));
+
+        mxComponent->dispose();
+        mxComponent.clear();
+
+        CPPUNIT_ASSERT_NO_THROW(aController.getDocumentUid());
+    }
+
     // GIVEN a Writer document saved to disk
     // WHEN the sidebar binds it through setDocument alone (no setModel), as
     //   WebViewPanel::detectDocument does
@@ -729,6 +852,48 @@ public:
         CPPUNIT_ASSERT_EQUAL(OUString(), aController.getDocumentUrl());
     }
 
+    /// A Calc document with "a" in A1 and "b" in B2, and rRange selected.
+    OUString selectedCalcText(const OUString& rRange)
+    {
+        loadFromURL(u"private:factory/scalc"_ustr);
+        Reference<sheet::XSpreadsheetDocument> xCalcDocument(mxComponent, UNO_QUERY_THROW);
+        Reference<container::XIndexAccess> xSheets(xCalcDocument->getSheets(), UNO_QUERY_THROW);
+        Reference<table::XCellRange> xSheet(xSheets->getByIndex(0), UNO_QUERY_THROW);
+        xSheet->getCellByPosition(0, 0)->setFormula(u"a"_ustr);
+        xSheet->getCellByPosition(1, 1)->setFormula(u"b"_ustr);
+
+        Reference<frame::XModel> xModel(mxComponent, UNO_QUERY_THROW);
+        Reference<view::XSelectionSupplier> xSelection(xModel->getCurrentController(),
+                                                       UNO_QUERY_THROW);
+        xSelection->select(Any(rRange.isEmpty() ? xSheet : xSheet->getCellRangeByName(rRange)));
+
+        officelabs::DocumentController aController;
+        aController.setCalcDocument(xCalcDocument);
+        return aController.getSelectedText();
+    }
+
+    // GIVEN a sheet with two used rows and columns
+    // WHEN the whole sheet is selected THEN only the used part is read. Reading
+    // every cell froze the app for minutes (core#249).
+    void testSelectedText_wholeSheet()
+    {
+        CPPUNIT_ASSERT_EQUAL(u"a\t\n\tb\n"_ustr, selectedCalcText(OUString()));
+    }
+
+    // GIVEN the same sheet WHEN a range inside the used part is selected
+    // THEN exactly that range is read.
+    void testSelectedText_rangeInUsedPart()
+    {
+        CPPUNIT_ASSERT_EQUAL(u"\tb\n"_ustr, selectedCalcText(u"A2:B2"_ustr));
+    }
+
+    // GIVEN the same sheet WHEN an empty range beyond the used part is selected
+    // THEN there is no text.
+    void testSelectedText_rangeOutsideUsedPart()
+    {
+        CPPUNIT_ASSERT_EQUAL(OUString(), selectedCalcText(u"D10:F12"_ustr));
+    }
+
     CPPUNIT_TEST_SUITE(DocumentControllerCursorTest);
     CPPUNIT_TEST(testCursorContext_endOfParagraph);
     CPPUNIT_TEST(testCursorContext_afterFourChars);
@@ -750,9 +915,19 @@ public:
     CPPUNIT_TEST(testCursorCharFont_heightPt);
     CPPUNIT_TEST(testApplicationType_emptyWithoutDocument);
     CPPUNIT_TEST(testApplicationType_clearedAfterDocumentCloses);
+    CPPUNIT_TEST(testDocumentUid_savedWriterDocument);
+    CPPUNIT_TEST(testDocumentUid_savedCalcDocument);
+    CPPUNIT_TEST(testDocumentUid_unsavedDocument);
+    CPPUNIT_TEST(testDocumentUid_sameAfterSaveAs);
+    CPPUNIT_TEST(testDocumentUid_differsBetweenDocuments);
+    CPPUNIT_TEST(testDocumentUid_emptyAfterUnbinding);
+    CPPUNIT_TEST(testDocumentUid_closedDocumentDoesNotThrow);
     CPPUNIT_TEST(testDocumentUrl_savedWriterDocument);
     CPPUNIT_TEST(testDocumentUrl_savedCalcDocument);
     CPPUNIT_TEST(testDocumentUrl_emptyAfterUnbinding);
+    CPPUNIT_TEST(testSelectedText_wholeSheet);
+    CPPUNIT_TEST(testSelectedText_rangeInUsedPart);
+    CPPUNIT_TEST(testSelectedText_rangeOutsideUsedPart);
     CPPUNIT_TEST_SUITE_END();
 };
 

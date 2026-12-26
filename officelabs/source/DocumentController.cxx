@@ -21,6 +21,7 @@
 #include <com/sun/star/drawing/XDrawPage.hpp>
 #include <com/sun/star/drawing/XShape.hpp>
 #include <com/sun/star/sheet/XSheetCellCursor.hpp>
+#include <com/sun/star/sheet/XSheetCellRange.hpp>
 #include <com/sun/star/sheet/XUsedAreaCursor.hpp>
 #include <com/sun/star/sheet/XCellRangeAddressable.hpp>
 
@@ -151,6 +152,22 @@ OUString DocumentController::getDocumentUrl()
         return OUString();
 
     return m_xModel->getURL();
+}
+
+OUString DocumentController::getDocumentUid()
+{
+    OUString sUid;
+    try
+    {
+        uno::Reference<beans::XPropertySet> xProps(m_xModel, uno::UNO_QUERY);
+        if (xProps.is())
+            xProps->getPropertyValue(u"RuntimeUID"_ustr) >>= sUid;
+    }
+    catch (const uno::Exception&)
+    {
+        SAL_WARN("officelabs", "DocumentController::getDocumentUid failed");
+    }
+    return sUid;
 }
 
 OUString DocumentController::getDocumentText()
@@ -340,9 +357,22 @@ OUString DocumentController::getSelectedText()
                 uno::Reference<sheet::XCellRangeAddressable> xAddr(xCellRange, uno::UNO_QUERY);
                 if (xAddr.is())
                 {
+                    // Only the used part of the sheet: Select All is 16384 columns
+                    // wide, and the sidebar asks for the selection twice a second.
+                    // Reading every cell froze the app (core#249).
+                    uno::Reference<sheet::XSheetCellRange> xSheetRange(xCellRange,
+                                                                       uno::UNO_QUERY_THROW);
+                    uno::Reference<sheet::XUsedAreaCursor> xUsed(
+                        xSheetRange->getSpreadsheet()->createCursor(), uno::UNO_QUERY_THROW);
+                    xUsed->gotoEndOfUsedArea(false);
+                    const auto aUsed
+                        = uno::Reference<sheet::XCellRangeAddressable>(xUsed, uno::UNO_QUERY_THROW)
+                              ->getRangeAddress();
+
                     auto addr = xAddr->getRangeAddress();
-                    sal_Int32 nRows = addr.EndRow - addr.StartRow + 1;
-                    sal_Int32 nCalcCols = addr.EndColumn - addr.StartColumn + 1;
+                    sal_Int32 nRows = std::min(addr.EndRow, aUsed.EndRow) - addr.StartRow + 1;
+                    sal_Int32 nCalcCols = std::min<sal_Int32>(
+                        std::min(addr.EndColumn, aUsed.EndColumn) - addr.StartColumn + 1, 200);
                     sal_Int32 maxRows = std::min(nRows, sal_Int32(200));
 
                     OUStringBuffer aCalcBuf;
