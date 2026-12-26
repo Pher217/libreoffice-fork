@@ -43,6 +43,36 @@ OFFICELABS_DLLPUBLIC std::string cefRootCachePath(const std::string& rDefaultRoo
 /// on Windows (cSep '\\'); empty in, empty out.
 OFFICELABS_DLLPUBLIC std::string cefLogFilePath(const std::string& rBase, char cSep);
 
+/// Starts the browser without the HTTP cache of an earlier run. Nothing uses it: the pages
+/// are part of the application, and the local service's answers are not cached. Call it
+/// before CefInitialize(), which opens the folder. It renames the folder and returns; the
+/// files are deleted on their own thread. Failures are ignored and tried again next time.
+///
+/// Only "Cache" is removed. "Code Cache" holds compiled scripts, "GPUCache" compiled
+/// shaders, and "Local Storage" is the page's own data.
+///
+/// rProfileDir is empty for the default profile, as in cefRootCachePath(). rUserCaches is
+/// the user's cache folder on macOS, where Chromium keeps the cache of our default profile;
+/// it is not used for another profile, and empty on Windows.
+OFFICELABS_DLLPUBLIC void clearBrowserCache(const std::string& rRootCache,
+                                            const std::string& rProfileDir,
+                                            const std::string& rUserCaches);
+
+/// Renames rRootCache/Default/Cache to a free old_Cache_<number> beside it, the name
+/// Chromium uses for the same purpose. False when there is no such folder, when it or a
+/// folder above it up to rRootCache is a link, or when it cannot be renamed.
+OFFICELABS_DLLPUBLIC bool setAsideBrowserCache(const std::string& rRootCache) noexcept;
+
+/// The same for rUserCaches/OfficeLabs/cef_data/Default/Cache, which moves to the same place
+/// below rRootCache. Nothing else in rUserCaches is touched. False as above, with the
+/// folders up to rUserCaches.
+OFFICELABS_DLLPUBLIC bool setAsideDefaultProfileCache(const std::string& rUserCaches,
+                                                      const std::string& rRootCache) noexcept;
+
+/// Deletes every old_Cache_<number> in rRootCache/Default. Links are neither followed nor
+/// removed.
+OFFICELABS_DLLPUBLIC void removeSetAsideBrowserCaches(const std::string& rRootCache) noexcept;
+
 } // namespace officelabs
 
 #endif // INCLUDED_OFFICELABS_CEFCACHEPATH_HXX
