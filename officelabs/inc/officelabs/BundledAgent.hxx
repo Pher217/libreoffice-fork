@@ -36,11 +36,9 @@ OFFICELABS_DLLPUBLIC void parseConfig(std::string_view text, std::map<std::strin
 enum class PortDecision
 {
     Spawn,   ///< port is free: start our own agent
-    Reuse,   ///< port held by this user's OfficeLabs pipe agent: use it, never kill it
+    Reuse,   ///< port held by an agent this app may use: use it, never kill it
     Blocked, ///< port held by anything else: leave it alone, start nothing
 };
-
-OFFICELABS_DLLPUBLIC PortDecision decide(bool portInUse, bool healthIsOfficeLabsAgent);
 
 /// Whether a /health response body (JSON) comes from an agent this process may
 /// reuse (project#360): top-level "status" is "healthy", "uno_transport" is
@@ -48,7 +46,7 @@ OFFICELABS_DLLPUBLIC PortDecision decide(bool portInUse, bool healthIsOfficeLabs
 /// on unix, the user SID on Windows. A pre-#360 agent (no uid, TCP UNO), another
 /// user's agent, a null uid, an empty identity and non-JSON are all refused.
 /// The uid is self-asserted; isListenerOwnedBy is the check that does not trust it,
-/// and isReusableOfficeLabsAgent runs it first.
+/// and claimPort runs it first.
 OFFICELABS_DLLPUBLIC bool isReusableAgentHealth(std::string_view body,
                                                 std::string_view ownIdentity);
 
@@ -77,7 +75,8 @@ OFFICELABS_DLLPUBLIC bool isListenerOwnedBy(std::uint16_t nPort, void* pUserSid)
 OFFICELABS_DLLPUBLIC sal_uInt16 agentPort();
 
 /// KEY=VALUE strings for the agent process: defaults, overridden by cfg, plus
-/// HOME (when set) and a minimal PATH.
+/// HOME (when set), a minimal PATH and, on macOS, OFFICELABS_APP_PID: the agent
+/// shuts down when that process, this one, is gone.
 OFFICELABS_DLLPUBLIC std::vector<std::string> buildEnv(const std::map<std::string, std::string>& cfg);
 
 namespace BundledAgent {
@@ -123,15 +122,22 @@ OFFICELABS_DLLPUBLIC bool refusesRequestTo(std::string_view rUrl);
 /// Production code never calls this.
 OFFICELABS_DLLPUBLIC void setStateForTesting(State eState);
 
-/// Stops the agent only if ensureStarted() spawned it. Idempotent.
+/// Stops the agent, and what it started, only if ensureStarted() spawned it. Idempotent.
 OFFICELABS_DLLPUBLIC void stop();
 
 #ifdef MACOSX
-/// Whether the agent listening on 127.0.0.1:nPort may be reused (project#360): this
-/// uid holds the listener (isListenerOwnedBy), and only then is its /health read
-/// and checked with isReusableAgentHealth against this uid. ensureStarted() asks
-/// about 8766.
-OFFICELABS_DLLPUBLIC bool isReusableOfficeLabsAgent(std::uint16_t nPort);
+/// Decides what this app, whose services are in rServices, does about 127.0.0.1:nPort.
+/// - Free: Spawn.
+/// - Held by a process of another user, or not on 127.0.0.1: Blocked.
+/// - Held by an agent that no app started, as in development: Reuse when /health shows
+///   this user's healthy pipe agent, else Blocked. It is never ended. An agent counts as
+///   started by an app when its program is .../officelabs-services/python/bin/python3.
+/// - Held by an app's agent: Reuse when it comes from rServices, has the version named in
+///   officelabs-source.json there, and the app that started it still runs. Any other
+///   one is ended first and the answer is Spawn, provided that it accepts this user's
+///   session token and refuses a request without it. If not: Blocked.
+/// ensureStarted() asks about 8766.
+OFFICELABS_DLLPUBLIC PortDecision claimPort(std::uint16_t nPort, const std::string& rServices);
 #endif
 
 } // namespace BundledAgent

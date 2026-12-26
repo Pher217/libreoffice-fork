@@ -21,6 +21,7 @@
 #include <com/sun/star/beans/XPropertySet.hpp>
 #include <com/sun/star/container/XEnumeration.hpp>
 #include <com/sun/star/container/XEnumerationAccess.hpp>
+#include <com/sun/star/container/XIndexAccess.hpp>
 #include <com/sun/star/document/XRedlinesSupplier.hpp>
 #include <com/sun/star/document/XUndoManager.hpp>
 #include <com/sun/star/document/XUndoManagerSupplier.hpp>
@@ -28,6 +29,8 @@
 #include <com/sun/star/frame/XStorable.hpp>
 #include <com/sun/star/lang/XMultiServiceFactory.hpp>
 #include <com/sun/star/sheet/XSpreadsheetDocument.hpp>
+#include <com/sun/star/sheet/XSpreadsheets.hpp>
+#include <com/sun/star/table/XCellRange.hpp>
 #include <com/sun/star/text/ControlCharacter.hpp>
 #include <com/sun/star/text/XText.hpp>
 #include <com/sun/star/text/XTextContent.hpp>
@@ -36,6 +39,7 @@
 #include <com/sun/star/text/XTextRange.hpp>
 #include <com/sun/star/text/XTextViewCursor.hpp>
 #include <com/sun/star/text/XTextViewCursorSupplier.hpp>
+#include <com/sun/star/view/XSelectionSupplier.hpp>
 
 #include <officelabs/DocumentController.hxx>
 #include <officelabs/InlineCompletionEligibility.hxx>
@@ -848,6 +852,48 @@ public:
         CPPUNIT_ASSERT_EQUAL(OUString(), aController.getDocumentUrl());
     }
 
+    /// A Calc document with "a" in A1 and "b" in B2, and rRange selected.
+    OUString selectedCalcText(const OUString& rRange)
+    {
+        loadFromURL(u"private:factory/scalc"_ustr);
+        Reference<sheet::XSpreadsheetDocument> xCalcDocument(mxComponent, UNO_QUERY_THROW);
+        Reference<container::XIndexAccess> xSheets(xCalcDocument->getSheets(), UNO_QUERY_THROW);
+        Reference<table::XCellRange> xSheet(xSheets->getByIndex(0), UNO_QUERY_THROW);
+        xSheet->getCellByPosition(0, 0)->setFormula(u"a"_ustr);
+        xSheet->getCellByPosition(1, 1)->setFormula(u"b"_ustr);
+
+        Reference<frame::XModel> xModel(mxComponent, UNO_QUERY_THROW);
+        Reference<view::XSelectionSupplier> xSelection(xModel->getCurrentController(),
+                                                       UNO_QUERY_THROW);
+        xSelection->select(Any(rRange.isEmpty() ? xSheet : xSheet->getCellRangeByName(rRange)));
+
+        officelabs::DocumentController aController;
+        aController.setCalcDocument(xCalcDocument);
+        return aController.getSelectedText();
+    }
+
+    // GIVEN a sheet with two used rows and columns
+    // WHEN the whole sheet is selected THEN only the used part is read. Reading
+    // every cell froze the app for minutes (core#249).
+    void testSelectedText_wholeSheet()
+    {
+        CPPUNIT_ASSERT_EQUAL(u"a\t\n\tb\n"_ustr, selectedCalcText(OUString()));
+    }
+
+    // GIVEN the same sheet WHEN a range inside the used part is selected
+    // THEN exactly that range is read.
+    void testSelectedText_rangeInUsedPart()
+    {
+        CPPUNIT_ASSERT_EQUAL(u"\tb\n"_ustr, selectedCalcText(u"A2:B2"_ustr));
+    }
+
+    // GIVEN the same sheet WHEN an empty range beyond the used part is selected
+    // THEN there is no text.
+    void testSelectedText_rangeOutsideUsedPart()
+    {
+        CPPUNIT_ASSERT_EQUAL(OUString(), selectedCalcText(u"D10:F12"_ustr));
+    }
+
     CPPUNIT_TEST_SUITE(DocumentControllerCursorTest);
     CPPUNIT_TEST(testCursorContext_endOfParagraph);
     CPPUNIT_TEST(testCursorContext_afterFourChars);
@@ -879,6 +925,9 @@ public:
     CPPUNIT_TEST(testDocumentUrl_savedWriterDocument);
     CPPUNIT_TEST(testDocumentUrl_savedCalcDocument);
     CPPUNIT_TEST(testDocumentUrl_emptyAfterUnbinding);
+    CPPUNIT_TEST(testSelectedText_wholeSheet);
+    CPPUNIT_TEST(testSelectedText_rangeInUsedPart);
+    CPPUNIT_TEST(testSelectedText_rangeOutsideUsedPart);
     CPPUNIT_TEST_SUITE_END();
 };
 

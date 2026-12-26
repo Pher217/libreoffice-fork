@@ -22,6 +22,7 @@
 
 #include <vcl/window.hxx>
 
+#include <osx/embeddedview.h>
 #include <osx/salinst.h>
 #include <osx/saldata.hxx>
 #include <osx/salframe.h>
@@ -189,6 +190,14 @@
     return mbReallyEnabled;
 }
 
+-(SEL)embeddedEditAction
+{
+    if( !mpMenuItem->mpVCLMenu || !isItemOfMenu( self, [NSApp mainMenu] )
+        || !hasEmbeddedKeyView( [NSApp keyWindow] ) )
+        return nullptr;
+    return getEditAction( mpMenuItem->mpVCLMenu->GetItemCommand( mpMenuItem->mnId ) );
+}
+
 -(void)menuItemTriggered: (id)aSender
 {
     (void)aSender;
@@ -206,6 +215,14 @@
     NSWindow* pKeyWin = [NSApp keyWindow];
     if( pKeyWin && [pKeyWin isKindOfClass: [SalFrameWindow class]] )
         [static_cast<SalFrameWindow*>(pKeyWin) endExtTextInput];
+
+    // The embedded sidebar has the keyboard: the edit command is meant for its
+    // text and must not reach the document (officelabs-core#177, #249).
+    if( SEL aAction = [self embeddedEditAction] )
+    {
+        [NSApp sendAction: aAction to: nil from: self];
+        return;
+    }
 
     // tdf#49853 Keyboard shortcuts are also handled by the menu bar, but at least some of them
     // must still end up in the view. This is necessary to handle common edit actions in docked
@@ -260,32 +277,6 @@
                 // top left corner of the key window
                 NSPoint aPoint = NSMakePoint(0, [pKeyWin frame].size.height);
                 pKeyEvent = [NSEvent keyEventWithType: NSEventTypeKeyDown location: aPoint modifierFlags: nModMask timestamp: [[NSProcessInfo processInfo] systemUptime] windowNumber: [pKeyWin windowNumber] context: nil characters: pCharacters charactersIgnoringModifiers: pCharacters isARepeat: NO keyCode: 0];
-            }
-
-            // The OfficeLabs CEF sidebar is a foreign NSView embedded in this
-            // frame's window (officelabs/source/WebViewPanelHostMac.mm). Blink
-            // returns Cmd-C/V/X/A/Z unhandled and expects the Edit menu to send
-            // the action to the first responder, so when that responder is an
-            // embedded view, forwarding the key to the SalFrameView would copy,
-            // paste or undo in the document instead (officelabs-core#177).
-            NSResponder* pResponder = [pKeyWin firstResponder];
-            if( [pResponder isKindOfClass: [NSView class]]
-                && ! [pResponder isKindOfClass: [SalFrameView class]]
-                && [static_cast<NSView*>(pResponder) isDescendantOf: [pKeyWin contentView]] )
-            {
-                SEL aAction = nil;
-                if( [pCharacters isEqualToString: @"v"] )
-                    aAction = @selector(paste:);
-                else if( [pCharacters isEqualToString: @"c"] )
-                    aAction = @selector(copy:);
-                else if( [pCharacters isEqualToString: @"x"] )
-                    aAction = @selector(cut:);
-                else if( [pCharacters isEqualToString: @"a"] )
-                    aAction = @selector(selectAll:);
-                else
-                    aAction = @selector(undo:);
-                [NSApp sendAction: aAction to: nil from: self];
-                return;
             }
 
             [[pKeyWin contentView] keyDown: pKeyEvent];
@@ -362,6 +353,12 @@
         if (pParentMenu && pParentMenu == pMainMenu)
             return NO;
     }
+
+    // The enabled state comes from the document. While the embedded sidebar has
+    // the keyboard, Copy is meant for its text, also when nothing is selected
+    // in the document (officelabs-core#249).
+    if ([self embeddedEditAction])
+        return YES;
 
     // Related: tdf#126638 return the last enabled state set by the LibreOffice code
     // Apparently whatever is returned will be passed to

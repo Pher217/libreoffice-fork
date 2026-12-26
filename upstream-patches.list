@@ -149,7 +149,9 @@ vcl/source/window/window.cxx
 # macOS native controls: draw on the main thread, else a UNO call arriving over
 # URP deadlocks soffice (project#377); toolbar and status bar backgrounds take the
 # StyleSettings window colour so the OfficeLabs theme reaches them (project#342).
+vcl/inc/osx/salnsmenu.h
 vcl/osx/salnativewidgets.cxx
+vcl/osx/salnsmenu.mm
 vcl/osx/vclnsapp.mm
 vcl/win/app/salinst.cxx
 vcl/win/gdi/salgdi.cxx

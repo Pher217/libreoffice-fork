@@ -30,6 +30,7 @@
 #include <vcl/svapp.hxx>
 #include <vcl/window.hxx>
 
+#include <osx/embeddedview.h>
 #include <osx/saldata.hxx>
 #include <osx/salframe.h>
 #include <osx/salframeview.h>
@@ -112,16 +113,9 @@
             // never sees Cmd-V/C/X/A, so the sidebar's text field could not
             // be pasted into at all.
             //
-            // Only step aside for a view that is genuinely embedded: an
-            // NSView, below this frame's content view, that is not the
-            // SalFrameView itself. Testing "not a SalFrameView" alone would
-            // also catch the NSWindow being its own first responder, which
-            // is the ordinary no-focus case, and would break every menu
-            // shortcut.
-            NSResponder* pResponder = [pKeyWin firstResponder];
-            if( [pResponder isKindOfClass: [NSView class]]
-                && ! [pResponder isKindOfClass: [SalFrameView class]]
-                && [static_cast<NSView*>(pResponder) isDescendantOf: [pKeyWin contentView]] )
+            // Only step aside for a view that is genuinely embedded, see
+            // isEmbeddedKeyView().
+            if( hasEmbeddedKeyView( pKeyWin ) )
             {
                 // Send Cmd-C/V/X/A/Z straight to the embedded view. Left to the
                 // main menu, a key whose Edit item is disabled for the document
