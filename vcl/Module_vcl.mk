@@ -286,6 +286,7 @@ endif
 
 ifeq ($(OS),MACOSX)
 $(eval $(call gb_Module_add_check_targets,vcl,\
+    CppunitTest_vcl_osx_embeddedview \
     CppunitTest_vcl_timer \
 ))
 endif
