@@ -69,6 +69,10 @@ public:
 
     OUString getApplicationType();
     OUString getDocumentUrl();
+    /// The model's RuntimeUID. Unlike the url, every open document has one and it
+    /// stays the same after Save As. Only valid while the application runs. Empty
+    /// without a document; does not throw.
+    OUString getDocumentUid();
     OUString getDocumentText();
     OUString getSelectedText();
 

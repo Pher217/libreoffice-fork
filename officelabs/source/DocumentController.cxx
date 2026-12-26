@@ -154,6 +154,22 @@ OUString DocumentController::getDocumentUrl()
     return m_xModel->getURL();
 }
 
+OUString DocumentController::getDocumentUid()
+{
+    OUString sUid;
+    try
+    {
+        uno::Reference<beans::XPropertySet> xProps(m_xModel, uno::UNO_QUERY);
+        if (xProps.is())
+            xProps->getPropertyValue(u"RuntimeUID"_ustr) >>= sUid;
+    }
+    catch (const uno::Exception&)
+    {
+        SAL_WARN("officelabs", "DocumentController::getDocumentUid failed");
+    }
+    return sUid;
+}
+
 OUString DocumentController::getDocumentText()
 {
     // Writer path

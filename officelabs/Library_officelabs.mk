@@ -52,6 +52,8 @@ $(eval $(call gb_Library_use_libraries,officelabs,\
 $(eval $(call gb_Library_use_externals,officelabs,\
     boost_headers \
     curl \
+    icu_headers \
+    icuuc \
 ))
 
 $(eval $(call gb_Library_add_exception_objects,officelabs,\
@@ -59,6 +61,7 @@ $(eval $(call gb_Library_add_exception_objects,officelabs,\
     officelabs/source/BundledAgent \
     officelabs/source/CefCachePath \
     officelabs/source/CefDebugPort \
+    officelabs/source/ConsentPolicy \
     officelabs/source/DocumentController \
     officelabs/source/InlineCompletionEligibility \
     officelabs/source/OfficeLabsJob \
@@ -130,8 +133,13 @@ $(eval $(call gb_Library_add_exception_objects,officelabs,\
 # macOS-only Objective-C++ message-pump shim (dispatch to the AppKit main thread).
 ifeq ($(OS),MACOSX)
 $(eval $(call gb_Library_add_objcxxobjects,officelabs,\
+    officelabs/source/ConsentFrontMac \
     officelabs/source/MessagePumpMac \
     officelabs/source/StudioWindowMac \
+))
+else ifeq ($(OS),WNT)
+$(eval $(call gb_Library_add_exception_objects,officelabs,\
+    officelabs/source/ConsentFrontWin \
 ))
 endif
 
