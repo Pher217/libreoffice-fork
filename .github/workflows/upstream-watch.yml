@@ -49,14 +49,14 @@ jobs:
         run: |
           set +e
           ./upstream-sync.sh registry | tee registry.txt
-          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          echo "rc=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Conflict dry-run
         id: report
         run: |
           set +e
           ./upstream-sync.sh report ${{ inputs.tag }} | tee report.txt
-          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          echo "rc=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Summary
         run: |
@@ -89,8 +89,9 @@ jobs:
             echo "Up to date and conflict-free; nothing to file."; exit 0
           fi
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::warning::UPSTREAM_WATCH_TOKEN not set — report is in the run summary only."
-            echo "Failing so the scheduled-run failure mail carries the signal."
+            msg="There is something to report, but the secret UPSTREAM_WATCH_TOKEN is not set, so no issue was filed. Owner: create a fine-grained token (resource owner Creative-Pandas-Sarl, only repository officelabs-project, permission Issues: Read and write) and save it with: gh secret set UPSTREAM_WATCH_TOKEN -R Pher217/libreoffice-fork . Then run this workflow again. The report is in the run summary."
+            echo "::error title=UPSTREAM_WATCH_TOKEN is missing::$msg"
+            printf '\n### Action needed\n\n%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           title="upstream: LibreOffice refresh dry-run $(date -u +%Y-%m)"
