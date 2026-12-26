@@ -10,7 +10,7 @@ All plists keep the exact key set cefsimple uses:
   CFBundleIdentifier, CFBundleInfoDictionaryVersion, CFBundleName,
   CFBundlePackageType (APPL), CFBundleSignature, CFBundleVersion,
   CFBundleShortVersionString, LSEnvironment (MallocNanoZone=0),
-  LSFileQuarantineEnabled, LSMinimumSystemVersion (13.0),
+  LSFileQuarantineEnabled, LSMinimumSystemVersion (14.0),
   LSUIElement (1, background helper - no dock icon),
   NSSupportsAutomaticGraphicsSwitching.
 
