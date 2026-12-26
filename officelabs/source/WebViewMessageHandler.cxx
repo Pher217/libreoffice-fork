@@ -578,9 +578,11 @@ void WebViewMessageHandler::handleGetDocumentUrl(CefRefPtr<Callback> callback)
 
         DocumentController* dc = p->getDocController();
         OUString url = dc ? dc->getDocumentUrl() : OUString();
+        OUString uid = dc ? dc->getDocumentUid() : OUString();
 
         std::string escaped = escapeJson(url);
-        std::string response = "{\"url\":\"" + escaped + "\"}";
+        std::string response
+            = "{\"url\":\"" + escaped + "\",\"uid\":\"" + escapeJson(uid) + "\"}";
         cb->Success(response);
     });
 }
