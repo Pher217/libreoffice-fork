@@ -58,6 +58,8 @@
 #include <sys/stat.h>
 #include <pthread.h>
 #include <dlfcn.h>
+#include <limits.h>
+#include <sysdir.h>
 #endif
 
 
@@ -124,6 +126,21 @@ std::string explicitProfileDir()
     }
     return std::string(sPath.toUtf8());
 }
+
+#ifdef MACOSX
+/// The user's cache folder, ~/Library/Caches, as the system names it; empty if it does not,
+/// or without a home (pHome null).
+std::string userCachesDir(const char* pHome)
+{
+    char aPath[PATH_MAX];
+    const sysdir_search_path_enumeration_state nState = sysdir_get_next_search_path_enumeration(
+        sysdir_start_search_path_enumeration(SYSDIR_DIRECTORY_CACHES, SYSDIR_DOMAIN_MASK_USER),
+        aPath);
+    if (nState == 0 || !pHome)
+        return {};
+    return aPath[0] == '~' ? std::string(pHome) + (aPath + 1) : std::string(aPath);
+}
+#endif
 
 } // anonymous namespace
 
@@ -252,7 +269,7 @@ bool CefInit::initialize()
             if (osl::FileBase::getFileURLFromSystemPath(OUString::fromUtf8(profileCache), sCacheUrl)
                 == osl::FileBase::E_None)
                 osl::Directory::createPath(sCacheUrl); // E_EXIST is fine
-            clearBrowserCache(rootCache);
+            clearBrowserCache(rootCache, profileDir, {});
             CefString(&settings.root_cache_path).FromString(rootCache);
             CefString(&settings.cache_path).FromString(profileCache);
             SAL_INFO("officelabs.cef", "CEF cache: " << rootCache);
@@ -293,7 +310,7 @@ bool CefInit::initialize()
             mkdirp(rootCache);
             mkdirp(profileCache);
 
-            clearBrowserCache(rootCache);
+            clearBrowserCache(rootCache, profileDir, userCachesDir(home));
             CefString(&settings.root_cache_path).FromString(rootCache);
             CefString(&settings.cache_path).FromString(profileCache);
             SAL_INFO("officelabs.cef", "CEF cache: " << rootCache);

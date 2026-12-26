@@ -13,6 +13,7 @@
 
 #include <exception>
 #include <filesystem>
+#include <initializer_list>
 #include <system_error>
 #include <thread>
 
@@ -29,12 +30,34 @@ bool isFolder(const fs::path& rPath)
     return fs::symlink_status(rPath, aError).type() == fs::file_type::directory;
 }
 
-/// rRootCache/Default, or an empty path when that is not a folder of ours.
-fs::path browserProfile(const std::string& rRootCache)
+/// The folder rNames below rBase, or an empty path when it, rBase or one between is missing
+/// or a link.
+fs::path folderBelow(const std::string& rBase, std::initializer_list<const char*> aNames)
 {
-    const fs::path aRoot(std::u8string(rRootCache.begin(), rRootCache.end()));
-    const fs::path aProfile = aRoot / "Default";
-    return isFolder(aRoot) && isFolder(aProfile) ? aProfile : fs::path();
+    fs::path aPath(std::u8string(rBase.begin(), rBase.end()));
+    bool bFolders = isFolder(aPath);
+    for (const char* pName : aNames)
+    {
+        aPath /= pName;
+        bFolders = bFolders && isFolder(aPath);
+    }
+    return bFolders ? aPath : fs::path();
+}
+
+/// Moves rCache into rProfile, under a name removeSetAsideBrowserCaches() looks for.
+bool setAside(const fs::path& rCache, const fs::path& rProfile)
+{
+    if (rCache.empty() || rProfile.empty())
+        return false;
+    for (int i = 0; i < 100; ++i)
+    {
+        const fs::path aOld = rProfile / (aSetAsidePrefix + std::to_string(i));
+        if (fs::exists(fs::symlink_status(aOld)))
+            continue;
+        fs::rename(rCache, aOld);
+        return true;
+    }
+    return false;
 }
 
 } // anonymous namespace
@@ -76,30 +99,36 @@ bool setAsideBrowserCache(const std::string& rRootCache) noexcept
 {
     try
     {
-        const fs::path aProfile = browserProfile(rRootCache);
-        if (aProfile.empty() || !isFolder(aProfile / "Cache"))
-            return false;
-        for (int i = 0; i < 100; ++i)
-        {
-            const fs::path aOld = aProfile / (aSetAsidePrefix + std::to_string(i));
-            if (fs::exists(fs::symlink_status(aOld)))
-                continue;
-            fs::rename(aProfile / "Cache", aOld);
-            return true;
-        }
+        return setAside(folderBelow(rRootCache, { "Default", "Cache" }),
+                        folderBelow(rRootCache, { "Default" }));
     }
     catch (const std::exception& e)
     {
         SAL_WARN("officelabs.cef", "Old browser cache kept: " << e.what());
+        return false;
     }
-    return false;
+}
+
+bool setAsideDefaultProfileCache(const std::string& rUserCaches,
+                                 const std::string& rRootCache) noexcept
+{
+    try
+    {
+        return setAside(folderBelow(rUserCaches, { "OfficeLabs", "cef_data", "Default", "Cache" }),
+                        folderBelow(rRootCache, { "Default" }));
+    }
+    catch (const std::exception& e)
+    {
+        SAL_WARN("officelabs.cef", "Old browser cache kept: " << e.what());
+        return false;
+    }
 }
 
 void removeSetAsideBrowserCaches(const std::string& rRootCache) noexcept
 {
     try
     {
-        const fs::path aProfile = browserProfile(rRootCache);
+        const fs::path aProfile = folderBelow(rRootCache, { "Default" });
         if (aProfile.empty())
             return;
         const fs::path aPrefix(aSetAsidePrefix);
@@ -123,9 +152,12 @@ void removeSetAsideBrowserCaches(const std::string& rRootCache) noexcept
     }
 }
 
-void clearBrowserCache(const std::string& rRootCache)
+void clearBrowserCache(const std::string& rRootCache, const std::string& rProfileDir,
+                       const std::string& rUserCaches)
 {
     setAsideBrowserCache(rRootCache);
+    if (rProfileDir.empty())
+        setAsideDefaultProfileCache(rUserCaches, rRootCache);
     try
     {
         std::thread([rRootCache] { removeSetAsideBrowserCaches(rRootCache); }).detach();
