@@ -89,6 +89,12 @@ sfx2/source/dialog/backingwindow.hxx
 sfx2/uiconfig/ui/startcenter.ui
 framework/source/helper/titlebarupdate.cxx
 shell/source/win32/jumplist/JumpList.cxx
+# Help menu cut to OfficeLabs Help, LibreOffice Help, About (project#303): What's
+# This, Get Help Online, Send Feedback, Safe Mode, Get Involved, Donation and
+# License Information are removed from the tabbed interface. Keep them removed.
+sc/uiconfig/scalc/ui/notebookbar.ui
+sd/uiconfig/sdraw/ui/notebookbar.ui
+sd/uiconfig/simpress/ui/notebookbar.ui
 
 ## --- Sidebar / AI deck integration ---------------------------------------------
 # THE LOAD-BEARING PATCH SET. This is what makes the OfficeLabs deck exist, theme
@@ -140,6 +146,10 @@ vcl/source/treelist/iconview.cxx
 vcl/source/window/decoview.cxx
 vcl/source/window/status.cxx
 vcl/source/window/window.cxx
+# macOS native controls: draw on the main thread, else a UNO call arriving over
+# URP deadlocks soffice (project#377); toolbar and status bar backgrounds take the
+# StyleSettings window colour so the OfficeLabs theme reaches them (project#342).
+vcl/osx/salnativewidgets.cxx
 vcl/osx/vclnsapp.mm
 vcl/win/app/salinst.cxx
 vcl/win/gdi/salgdi.cxx
