@@ -1,5 +1,6 @@
 /* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 
+#include <officelabs/AgentIdentity.hxx>
 #include <officelabs/BundledAgent.hxx>
 
 #include <osl/process.h>
@@ -33,6 +34,7 @@
 #include <spawn.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -68,6 +70,24 @@ bool isValidKey(std::string_view k)
     return true;
 }
 
+/// The string at pPath ("a.b") in a JSON text, empty when there is none.
+std::string jsonString(std::string_view aJson, const char* pPath)
+{
+    boost::property_tree::ptree aTree;
+    try
+    {
+        std::istringstream aStream{ std::string(aJson) };
+        boost::property_tree::read_json(aStream, aTree);
+    }
+    catch (const boost::property_tree::ptree_error&)
+    {
+        return {};
+    }
+    // property_tree keeps no JSON types: null reads as "null", an object as "".
+    const auto aChild = aTree.get_child_optional(pPath);
+    return (aChild && aChild->empty()) ? aChild->data() : std::string();
+}
+
 } // namespace
 
 void parseConfig(std::string_view text, std::map<std::string, std::string>& io)
@@ -96,48 +116,27 @@ void parseConfig(std::string_view text, std::map<std::string, std::string>& io)
     }
 }
 
-PortDecision decide(bool portInUse, bool healthIsOfficeLabsAgent)
-{
-    if (!portInUse)
-        return PortDecision::Spawn;
-    return healthIsOfficeLabsAgent ? PortDecision::Reuse : PortDecision::Blocked;
-}
-
 bool isReusableAgentHealth(std::string_view body, std::string_view ownIdentity)
 {
-    if (ownIdentity.empty())
-        return false;
-    boost::property_tree::ptree aTree;
-    try
-    {
-        std::istringstream aStream{ std::string(body) };
-        boost::property_tree::read_json(aStream, aTree);
-    }
-    catch (const boost::property_tree::ptree_error&)
-    {
-        return false;
-    }
-    // property_tree keeps no JSON types: null reads as "null", an object as "".
-    const auto field = [&aTree](const char* pKey) {
-        const auto aChild = aTree.get_child_optional(pKey);
-        return (aChild && aChild->empty()) ? aChild->data() : std::string();
-    };
-    return field("status") == "healthy" && field("uno_transport") == "pipe"
-           && field("uid") == ownIdentity;
+    return !ownIdentity.empty() && jsonString(body, "status") == "healthy"
+           && jsonString(body, "uno_transport") == "pipe" && jsonString(body, "uid") == ownIdentity;
 }
 
 #ifdef MACOSX
-bool isListenerOwnedBy(std::uint16_t nPort, uid_t uid)
+namespace {
+
+/// The process of uid that listens on 127.0.0.1:nPort, 0 when there is none.
+pid_t listenerPid(std::uint16_t nPort, uid_t uid)
 {
     int nBytes = ::proc_listpids(PROC_UID_ONLY, uid, nullptr, 0);
     if (nBytes <= 0)
-        return false;
+        return 0;
     // Room for processes started between the two calls.
     std::vector<pid_t> aPids(static_cast<std::size_t>(nBytes) / sizeof(pid_t) + 64);
     nBytes = ::proc_listpids(PROC_UID_ONLY, uid, aPids.data(),
                              static_cast<int>(aPids.size() * sizeof(pid_t)));
     if (nBytes <= 0)
-        return false;
+        return 0;
     aPids.resize(static_cast<std::size_t>(nBytes) / sizeof(pid_t));
 
     for (const pid_t nPid : aPids)
@@ -171,11 +170,15 @@ bool isListenerOwnedBy(std::uint16_t nPort, uid_t uid)
                 || ntohs(static_cast<std::uint16_t>(rIn.insi_lport)) != nPort)
                 continue;
             if (ntohl(rIn.insi_laddr.ina_46.i46a_addr4.s_addr) == INADDR_LOOPBACK)
-                return true;
+                return nPid;
         }
     }
-    return false;
+    return 0;
 }
+
+} // namespace
+
+bool isListenerOwnedBy(std::uint16_t nPort, uid_t uid) { return listenerPid(nPort, uid) != 0; }
 #elif defined _WIN32
 namespace {
 
@@ -301,6 +304,10 @@ std::vector<std::string> buildEnv(const std::map<std::string, std::string>& cfg)
     if (const char* home = std::getenv("HOME"))
         env["HOME"] = home;
     env["PATH"] = "/usr/bin:/bin";
+#ifdef MACOSX
+    // The agent shuts down when this process is gone (officelabs-project#486).
+    env["OFFICELABS_APP_PID"] = std::to_string(::getpid());
+#endif
 
     std::vector<std::string> out;
     for (const auto& [k, v] : env)
@@ -384,32 +391,24 @@ int connectLocal(std::uint16_t nPort, int nTimeoutMs)
     return fd;
 }
 
-} // namespace
-
-/// Reuse only this user's pipe agent (project#360). The kernel must agree that this
-/// uid owns the 127.0.0.1 listener, and only then is /health read and parsed: the
-/// uid in /health is self-asserted (Fable D7), the listener owner is not, and the
-/// JSON parser is not fed a listener of another uid. XNU's in_pcbbind refuses an
-/// unprivileged bind to 127.0.0.1 or the wildcard on a port another uid holds at
-/// 127.0.0.1 (read in source, not measured with two users), so our 127.0.0.1
-/// listener is the one serving the connection. A wildcard listener is refused: with
-/// SO_REUSEPORT on it, another uid may bind the wildcard too. Still a
-/// check-then-use: the agent can exit and be replaced after this returns.
-bool isReusableOfficeLabsAgent(std::uint16_t nPort)
+struct HttpAnswer
 {
-    const std::string own = std::to_string(::getuid());
-    if (!isListenerOwnedBy(nPort, ::getuid()))
-    {
-        SAL_WARN("officelabs.agent",
-                 "the 127.0.0.1:" << nPort << " listener is not owned by uid " << own);
-        return false;
-    }
-    int fd = connectLocal(nPort, 300);
+    std::string aStatus; ///< three digits, empty without an HTTP answer
+    std::string aBody;
+};
+
+/// GET rPath from the agent on 127.0.0.1:nPort, with rToken as session token if set.
+HttpAnswer httpGet(std::uint16_t nPort, const std::string& rPath, const std::string& rToken = {})
+{
+    const int fd = connectLocal(nPort, 300);
     if (fd < 0)
-        return false;
+        return {};
     // The agent answers 421 unless Host carries its port (LoopbackHostMiddleware).
-    const std::string req
-        = "GET /health HTTP/1.0\r\nHost: 127.0.0.1:" + std::to_string(nPort) + "\r\n\r\n";
+    std::string req
+        = "GET " + rPath + " HTTP/1.0\r\nHost: 127.0.0.1:" + std::to_string(nPort) + "\r\n";
+    if (!rToken.empty())
+        req += "X-OfficeLabs-Session: " + rToken + "\r\n";
+    req += "\r\n";
     std::string resp;
     if (::send(fd, req.data(), req.size(), 0) > 0)
     {
@@ -419,30 +418,167 @@ bool isReusableOfficeLabsAgent(std::uint16_t nPort)
             resp.append(buf, static_cast<std::size_t>(n));
     }
     ::close(fd);
-    const bool bHttp = resp.compare(0, 5, "HTTP/") == 0 && resp.size() > 12;
     const std::size_t nBody = resp.find("\r\n\r\n");
-    if (!bHttp || resp.compare(9, 3, "200") != 0 || nBody == std::string::npos)
-        return false;
-    if (!isReusableAgentHealth(std::string_view(resp).substr(nBody + 4), own))
-    {
-        SAL_WARN("officelabs.agent", "the agent on :" << nPort
-                                                      << " is not this user's pipe agent (uid "
-                                                      << own << ")");
-        return false;
-    }
-    return true;
+    if (resp.compare(0, 5, "HTTP/") != 0 || resp.size() <= 12 || nBody == std::string::npos)
+        return {};
+    return { resp.substr(9, 3), resp.substr(nBody + 4) };
 }
 
-namespace {
-
-bool isPortInUse()
+bool isPortInUse(std::uint16_t nPort)
 {
-    int fd = connectLocal(AGENT_PORT, 300);
+    int fd = connectLocal(nPort, 300);
     if (fd < 0)
         return false;
     ::close(fd);
     return true;
 }
+
+struct ProcessInfo
+{
+    pid_t nParent = 0;
+    std::uint64_t nStartedAt = 0; ///< in microseconds, 0 when the process is gone
+};
+
+ProcessInfo processInfo(pid_t nPid)
+{
+    proc_bsdinfo aInfo;
+    if (::proc_pidinfo(nPid, PROC_PIDTBSDINFO, 0, &aInfo, sizeof aInfo)
+        != static_cast<int>(sizeof aInfo))
+        return {};
+    return { static_cast<pid_t>(aInfo.pbi_ppid),
+             aInfo.pbi_start_tvsec * 1000000 + aInfo.pbi_start_tvusec };
+}
+
+/// The officelabs-services folder of the app that started nPid as its agent, empty for
+/// any other program. This is the path the kernel recorded when the process was
+/// started, so it can still be read after the app was moved, replaced or deleted.
+std::string servicesOfAgent(pid_t nPid)
+{
+    int aMib[] = { CTL_KERN, KERN_PROCARGS2, nPid };
+    std::size_t nSize = 0;
+    if (::sysctl(aMib, 3, nullptr, &nSize, nullptr, 0) != 0)
+        return {};
+    std::vector<char> aArgs(nSize);
+    if (::sysctl(aMib, 3, aArgs.data(), &nSize, nullptr, 0) != 0 || nSize <= sizeof(int))
+        return {};
+    // The argument count comes first, then the path.
+    const char* pProgram = aArgs.data() + sizeof(int);
+    const std::string aProgram(pProgram, ::strnlen(pProgram, nSize - sizeof(int)));
+    constexpr std::string_view PYTHON = "/python/bin/python3";
+    if (!aProgram.ends_with("/officelabs-services" + std::string(PYTHON)))
+        return {};
+    return aProgram.substr(0, aProgram.size() - PYTHON.size());
+}
+
+bool isSameFolder(const std::string& rA, const std::string& rB)
+{
+    struct stat aA;
+    struct stat aB;
+    return ::stat(rA.c_str(), &aA) == 0 && ::stat(rB.c_str(), &aB) == 0 && aA.st_dev == aB.st_dev
+           && aA.st_ino == aB.st_ino;
+}
+
+/// Whether the agent on nPort is the one that wrote this user's session.token.
+bool knowsSessionToken(std::uint16_t nPort)
+{
+    const std::string aToken(readSessionToken());
+    return !aToken.empty() && httpGet(nPort, "/theme").aStatus == "401"
+           && httpGet(nPort, "/theme", aToken).aStatus == "200";
+}
+
+/// Ends the process that was started at nStartedAt: SIGTERM, and after 3 s SIGKILL
+/// for it and everything it started.
+void endProcess(pid_t nPid, std::uint64_t nStartedAt)
+{
+    const auto waitForEnd = [&] {
+        for (int i = 0; i < 30; ++i)
+        {
+            ::waitpid(nPid, nullptr, WNOHANG); // when it is our child
+            if (processInfo(nPid).nStartedAt != nStartedAt)
+                return true;
+            ::usleep(100 * 1000);
+        }
+        return false;
+    };
+    if (nStartedAt == 0 || processInfo(nPid).nStartedAt != nStartedAt)
+    {
+        ::waitpid(nPid, nullptr, WNOHANG);
+        return;
+    }
+    ::kill(nPid, SIGTERM);
+    if (waitForEnd())
+        return;
+    SAL_WARN("officelabs.agent", "agent ignored SIGTERM, sending SIGKILL");
+    std::vector<pid_t> aTree{ nPid };
+    for (std::size_t i = 0; i < aTree.size(); ++i)
+    {
+        pid_t aChildren[256];
+        const int nBytes
+            = ::proc_listpids(PROC_PPID_ONLY, aTree[i], aChildren, static_cast<int>(sizeof aChildren));
+        for (int n = 0; n < nBytes / static_cast<int>(sizeof(pid_t)); ++n)
+            if (aChildren[n] > 0)
+                aTree.push_back(aChildren[n]);
+    }
+    for (const pid_t n : aTree)
+        ::kill(n, SIGKILL);
+    waitForEnd();
+}
+
+} // namespace
+
+PortDecision claimPort(std::uint16_t nPort, const std::string& rServices)
+{
+    if (!isPortInUse(nPort))
+        return PortDecision::Spawn;
+
+    // The kernel must agree that this uid owns the 127.0.0.1 listener, and only then is
+    // /health read and parsed: the uid in /health is self-asserted, the listener owner is
+    // not, and the JSON parser is not fed a listener of another uid. XNU's in_pcbbind
+    // refuses an unprivileged bind to 127.0.0.1 or the wildcard on a port another uid
+    // holds at 127.0.0.1 (read in source, not measured with two users), so our 127.0.0.1
+    // listener is the one serving the connection. A wildcard listener is refused: with
+    // SO_REUSEPORT on it, another uid may bind the wildcard too. Still a check-then-use:
+    // the agent can exit and be replaced after this returns.
+    const std::string aOwn = std::to_string(::getuid());
+    const pid_t nPid = listenerPid(nPort, ::getuid());
+    if (nPid == 0)
+    {
+        SAL_WARN("officelabs.agent",
+                 "the 127.0.0.1:" << nPort << " listener is not owned by uid " << aOwn);
+        return PortDecision::Blocked;
+    }
+    const ProcessInfo aProcess = processInfo(nPid);
+    const HttpAnswer aHealth = httpGet(nPort, "/health");
+    const bool bHealthy = aHealth.aStatus == "200" && isReusableAgentHealth(aHealth.aBody, aOwn);
+    const std::string aServices = servicesOfAgent(nPid);
+    if (aServices.empty())
+    {
+        SAL_INFO("officelabs.agent", "the listener on :" << nPort << " was started by hand, "
+                                                         << (bHealthy ? "reusing" : "not usable"));
+        return bHealthy ? PortDecision::Reuse : PortDecision::Blocked;
+    }
+
+    // An agent whose app is gone (its parent is then launchd) is about to end itself.
+    if (aProcess.nParent > 1 && isSameFolder(aServices, rServices))
+    {
+        if (!bHealthy)
+            return PortDecision::Blocked;
+        const std::string aShipped
+            = jsonString(readFile(rServices + "/officelabs-source.json"), "agent.sha");
+        if (!aShipped.empty() && jsonString(aHealth.aBody, "revision") == aShipped)
+            return PortDecision::Reuse;
+    }
+    if (!knowsSessionToken(nPort))
+    {
+        SAL_WARN("officelabs.agent", "the agent on :" << nPort << " does not know our token");
+        return PortDecision::Blocked;
+    }
+    SAL_INFO("officelabs.agent", "ending the agent of another app run, pid " << nPid);
+    endProcess(nPid, aProcess.nStartedAt);
+    return isPortInUse(nPort) ? PortDecision::Blocked : PortDecision::Spawn;
+}
+
+namespace {
 
 void doStart()
 {
@@ -485,8 +621,7 @@ void doStart()
             ::setenv(key, it->second.c_str(), 0);
     }
 
-    const bool bInUse = isPortInUse();
-    const PortDecision eDecision = decide(bInUse, bInUse && isReusableOfficeLabsAgent(AGENT_PORT));
+    const PortDecision eDecision = claimPort(AGENT_PORT, services);
     if (eDecision == PortDecision::Reuse)
     {
         SAL_INFO("officelabs.agent", "agent already healthy on :" << AGENT_PORT << ", reusing");
@@ -514,7 +649,9 @@ void doStart()
     std::vector<std::string> argStrs{ python,    "-m",     "uvicorn", "src.main:app",
                                       "--app-dir", agentDir, "--host",  "127.0.0.1",
                                       "--port",  std::to_string(AGENT_PORT),
-                                      "--log-level", "info" };
+                                      "--log-level", "info",
+                                      // stop() waits 3 s; a running request must not use them up
+                                      "--timeout-graceful-shutdown", "1" };
     std::vector<char*> argv;
     for (auto& s : argStrs)
         argv.push_back(s.data());
@@ -557,20 +694,8 @@ void stop()
         pid = g_nSpawnedPid;
         g_nSpawnedPid = 0;
     }
-    if (pid <= 0)
-        return;
-    ::kill(pid, SIGTERM);
-    for (int i = 0; i < 30; ++i)
-    {
-        int status = 0;
-        if (::waitpid(pid, &status, WNOHANG) == pid)
-            return;
-        ::usleep(100 * 1000);
-    }
-    SAL_WARN("officelabs.agent", "agent ignored SIGTERM, sending SIGKILL");
-    ::kill(pid, SIGKILL);
-    int status = 0;
-    ::waitpid(pid, &status, 0);
+    if (pid > 0)
+        endProcess(pid, processInfo(pid).nStartedAt);
 }
 
 #else

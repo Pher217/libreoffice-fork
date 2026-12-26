@@ -46,6 +46,7 @@ class AquaSalMenuItem;
     BOOL mbReallyEnabled;
 }
 - (id)initWithMenuItem:(AquaSalMenuItem*)pMenuItem;
+- (SEL)embeddedEditAction;
 - (BOOL)isReallyEnabled;
 - (void)menuItemTriggered:(id)aSender;
 - (BOOL)validateMenuItem:(NSMenuItem*)pMenuItem;

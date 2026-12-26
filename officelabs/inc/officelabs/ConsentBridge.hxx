@@ -20,13 +20,17 @@
  *      allowlist, and the grant is bounded by them -- so the prompt can be
  *      stricter than the run, never laxer. Fields the agent does not verify at
  *      all, notably document_identity, are not shown.
- *   4. The user answers a VCL dialog outside the WebView.
- *   5. We sign the agent's canonical payload and POST the approval
- *      ourselves. The page sees the resulting one-shot grant id, but could
- *      never have produced it.
+ *   4. The user answers a VCL dialog outside the WebView. It never comes in
+ *      front of another app, and "Allow" works only after the window has been in
+ *      front for a moment: ConsentPolicy.hxx has the rules.
+ *   5. We sign the agent's canonical payload, which must name the challenge,
+ *      macro and powers the dialog showed, and POST the approval ourselves.
+ *      The page sees the resulting one-shot grant id, but could never have
+ *      produced it.
  *
  * Timing: the challenge expires in 90 s and the bridge read-timeout kills the
- * UNO subprocess at 110 s, so the dialog auto-denies well before either.
+ * UNO subprocess at 110 s. The request is refused before either: after 30 s if
+ * the user does not come back to OfficeLabs, or 45 s after the dialog opened.
  */
 
 #ifndef INCLUDED_OFFICELABS_CONSENTBRIDGE_HXX
@@ -50,12 +54,13 @@ struct ConsentOutcome
  *
  * Safe to call from the CEF browser UI thread: it returns immediately and
  * does its network and dialog work elsewhere. @p fnDone is invoked exactly
- * once, on an unspecified thread.
+ * once, on an unspecified thread, or before this returns when the request is
+ * refused at once: the id is malformed, or another approval is still open.
  */
 OFFICELABS_DLLPUBLIC void requestConsentAsync(const OString& rChallengeId,
                                               std::function<void(ConsentOutcome)> fnDone);
 
-/// Seconds the dialog waits before auto-denying. Exposed for tests.
+/// Seconds the open dialog waits before auto-denying. Exposed for tests.
 OFFICELABS_DLLPUBLIC int consentDialogTimeoutSeconds();
 
 } // namespace officelabs
