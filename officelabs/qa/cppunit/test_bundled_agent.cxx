@@ -18,6 +18,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -26,8 +29,13 @@
 #include <libproc.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
+#include <spawn.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;
 #elif defined _WIN32
 #include <prewin.h>
 #include <winsock2.h>
@@ -125,23 +133,29 @@ int openSocket(bool bListen, std::uint16_t& rPort, in_addr_t nAddr = INADDR_LOOP
 }
 
 /// Answers one HTTP request on the listening fd with 200 and body, then closes the
-/// connection. Like the agent's LoopbackHostMiddleware, it answers 421 unless the
+/// connection. A connection without a request, the port check, is skipped. Like the agent's LoopbackHostMiddleware, it answers 421 unless the
 /// Host names 127.0.0.1 with this port. Gives up after 5 s without a client, so a
 /// check that never connects cannot hang the test.
 void serveOneHealth(int nListenFd, std::uint16_t nPort, std::string aBody)
 {
-    pollfd aPoll{ nListenFd, POLLIN, 0 };
-    if (::poll(&aPoll, 1, 5000) != 1)
-        return;
-    const int fd = ::accept(nListenFd, nullptr, nullptr);
-    if (fd < 0)
-        return;
+    int fd = -1;
     std::string aRequest;
-    char buf[512];
-    ssize_t n;
-    while (aRequest.find("\r\n\r\n") == std::string::npos
-           && (n = ::recv(fd, buf, sizeof buf, 0)) > 0)
-        aRequest.append(buf, static_cast<std::size_t>(n));
+    while (aRequest.empty())
+    {
+        if (fd >= 0)
+            ::close(fd);
+        pollfd aPoll{ nListenFd, POLLIN, 0 };
+        if (::poll(&aPoll, 1, 5000) != 1)
+            return;
+        fd = ::accept(nListenFd, nullptr, nullptr);
+        if (fd < 0)
+            return;
+        char buf[512];
+        ssize_t n;
+        while (aRequest.find("\r\n\r\n") == std::string::npos
+               && (n = ::recv(fd, buf, sizeof buf, 0)) > 0)
+            aRequest.append(buf, static_cast<std::size_t>(n));
+    }
     const bool bHostOk
         = aRequest.find("\r\nHost: 127.0.0.1:" + std::to_string(nPort) + "\r\n")
           != std::string::npos;
@@ -152,18 +166,148 @@ void serveOneHealth(int nListenFd, std::uint16_t nPort, std::string aBody)
     ::close(fd);
 }
 
-/// isReusableOfficeLabsAgent against a listener of this process on 127.0.0.1 that
-/// serves aBody as /health once.
-bool reusableWithHealth(const std::string& aBody)
+/// claimPort against a listener of this process on 127.0.0.1 that serves aBody as
+/// /health once.
+PortDecision claimWithHealth(const std::string& aBody)
 {
     std::uint16_t nPort = 0;
     const int fd = openSocket(true, nPort);
     std::thread aServer(serveOneHealth, fd, nPort, aBody);
-    const bool bReusable = BundledAgent::isReusableOfficeLabsAgent(nPort);
+    const PortDecision eDecision = BundledAgent::claimPort(nPort, "/nowhere");
     aServer.join();
     ::close(fd);
-    return bReusable;
+    return eDecision;
 }
+
+/// Stands in for the agent: /health, and /theme behind the session token. Arguments:
+/// port, revision, the token it accepts ("any" for all, also none), "stubborn" to ignore
+/// SIGTERM and start a child, and the file for its process ids.
+constexpr std::string_view FAKE_AGENT = R"PERL(
+use strict; use warnings; use IO::Socket::INET;
+my ($port, $revision, $token, $mode, $pids) = @ARGV;
+my $child = '';
+if ($mode eq 'stubborn') {
+    $SIG{TERM} = 'IGNORE';
+    $child = fork();
+    if (!$child) { sleep 60; exit 0; }
+}
+my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => $port,
+    Listen => 5, ReuseAddr => 1) or die;
+open(my $out, '>', "$pids.tmp") or die; print $out "$$ $child"; close $out;
+rename("$pids.tmp", $pids);
+while (1) {
+    my $client = $server->accept() or next;
+    my $request = '';
+    while (my $line = <$client>) { $request .= $line; last if $line eq "\r\n"; }
+    my ($status, $body) = ('404 Not Found', '');
+    if ($request =~ m{^GET /health }) {
+        ($status, $body) = ('200 OK', qq({"status":"healthy","uid":"$<","uno_transport":"pipe","revision":"$revision"}));
+    } elsif ($request =~ m{^GET /theme }) {
+        my ($given) = $request =~ m{X-OfficeLabs-Session: (\S+)};
+        $status = $token eq 'any' || ($given // '') eq $token ? '200 OK' : '401 Unauthorized';
+    }
+    print $client "HTTP/1.0 $status\r\n\r\n$body";
+    close $client;
+}
+)PERL";
+
+const std::string TOKEN(43, 'a');
+
+/// A FAKE_AGENT process. HOME is a temporary folder with TOKEN as session token.
+class FakeAgent
+{
+public:
+    explicit FakeAgent(const char* pToken = nullptr, const char* pMode = "plain")
+        : m_aToken(pToken ? pToken : TOKEN)
+        , m_aMode(pMode)
+    {
+        char aDir[] = "/tmp/officelabs-agent-XXXXXX";
+        CPPUNIT_ASSERT(::mkdtemp(aDir));
+        m_aDir = aDir;
+        if (const char* pHome = std::getenv("HOME"))
+            m_aHome = pHome;
+        ::setenv("HOME", aDir, 1);
+        std::filesystem::create_directories(m_aDir / ".officelabs");
+        std::ofstream(m_aDir / ".officelabs/session.token") << TOKEN;
+        std::ofstream(m_aDir / "agent.pl") << FAKE_AGENT;
+    }
+
+    ~FakeAgent()
+    {
+        for (const pid_t n : { m_nPid, m_nChild })
+            if (n > 0 && isRunning(n))
+                ::kill(n, SIGKILL);
+        ::waitpid(m_nPid, nullptr, 0);
+        ::setenv("HOME", m_aHome.c_str(), 1);
+        std::filesystem::remove_all(m_aDir);
+    }
+
+    /// The services folder of the app rApp, with a stamp for rRevision unless empty.
+    std::string services(const std::string& rApp, const std::string& rRevision)
+    {
+        const auto aServices = m_aDir / (rApp + ".app/Contents/Resources/officelabs-services");
+        std::filesystem::create_directories(aServices / "python/bin");
+        std::error_code ec;
+        std::filesystem::create_symlink(perl(), aServices / "python/bin/python3", ec);
+        if (!rRevision.empty())
+            std::ofstream(aServices / "officelabs-source.json")
+                << R"({"agent":{"repo":"officelabs-agent","sha":")" << rRevision << R"("}})";
+        return aServices.string();
+    }
+
+    /// Starts it with rProgram, as a child of this process or, when bOrphan, of launchd.
+    void start(const std::string& rProgram, const std::string& rRevision, bool bOrphan = false)
+    {
+        const int fd = openSocket(false, m_nPort);
+        ::close(fd);
+        const std::string aPids = (m_aDir / "pids").string();
+        std::vector<std::string> aArgs{ rProgram,  (m_aDir / "agent.pl").string(),
+                                        std::to_string(m_nPort), rRevision, m_aToken, m_aMode, aPids };
+        if (bOrphan)
+            aArgs.insert(aArgs.begin(), { "/bin/sh", "-c", "\"$0\" \"$@\" &" });
+        std::vector<char*> aArgv;
+        for (auto& r : aArgs)
+            aArgv.push_back(r.data());
+        aArgv.push_back(nullptr);
+        pid_t nStarted = 0;
+        CPPUNIT_ASSERT_EQUAL(0, ::posix_spawn(&nStarted, aArgv[0], nullptr, nullptr, aArgv.data(),
+                                              environ));
+        if (bOrphan)
+            ::waitpid(nStarted, nullptr, 0);
+        for (int i = 0; i < 100 && !std::filesystem::exists(aPids); ++i)
+            ::usleep(100 * 1000);
+        std::ifstream(aPids) >> m_nPid >> m_nChild;
+        CPPUNIT_ASSERT(m_nPid > 0);
+    }
+
+    /// The interpreter itself: /usr/bin/perl only starts it, and that would replace the
+    /// path the program was started with.
+    static std::string perl()
+    {
+        for (const auto& rEntry : std::filesystem::directory_iterator("/usr/bin"))
+            if (rEntry.path().filename().string().rfind("perl5.", 0) == 0)
+                return rEntry.path().string();
+        CPPUNIT_FAIL("no perl in /usr/bin");
+    }
+    std::uint16_t port() const { return m_nPort; }
+    bool runs() const { return isRunning(m_nPid); }
+    bool childRuns() const { return isRunning(m_nChild); }
+
+private:
+    static bool isRunning(pid_t n)
+    {
+        proc_bsdinfo aInfo;
+        return ::proc_pidinfo(n, PROC_PIDTBSDINFO, 0, &aInfo, sizeof aInfo) > 0;
+    }
+
+    std::filesystem::path m_aDir;
+    std::string m_aHome;
+    std::string m_aToken;
+    std::string m_aMode;
+    std::uint16_t m_nPort = 0;
+    pid_t m_nPid = 0;
+    pid_t m_nChild = 0;
+};
 
 using TestSocket = int;
 void closeSocket(int fd) { ::close(fd); }
@@ -237,24 +381,6 @@ public:
         parseConfig("A=new\n", m);
         CPPUNIT_ASSERT_EQUAL(std::string("new"), m["A"]);
         CPPUNIT_ASSERT_EQUAL(std::string("keep"), m["B"]);
-    }
-
-    // GIVEN a free port WHEN deciding THEN Spawn.
-    void testDecideFreeSpawns()
-    {
-        CPPUNIT_ASSERT(decide(false, false) == PortDecision::Spawn);
-    }
-
-    // GIVEN a port held by our agent WHEN deciding THEN Reuse.
-    void testDecideAgentReuses()
-    {
-        CPPUNIT_ASSERT(decide(true, true) == PortDecision::Reuse);
-    }
-
-    // GIVEN a port held by something else WHEN deciding THEN Blocked.
-    void testDecideForeignBlocked()
-    {
-        CPPUNIT_ASSERT(decide(true, false) == PortDecision::Blocked);
     }
 
     // GIVEN no config WHEN the env is built THEN the launcher defaults are present.
@@ -408,8 +534,9 @@ public:
     void testReusableAgentNonPipeHealthRefused()
     {
         const std::string aUid = std::to_string(::getuid());
-        CPPUNIT_ASSERT(!reusableWithHealth(R"({"status":"healthy","uid":")" + aUid
-                                           + R"(","uno_transport":"socket"})"));
+        CPPUNIT_ASSERT(claimWithHealth(R"({"status":"healthy","uid":")" + aUid
+                                       + R"(","uno_transport":"socket"})")
+                       == PortDecision::Blocked);
     }
 
     // GIVEN our own loopback listener whose /health is this uid's healthy pipe agent
@@ -417,8 +544,138 @@ public:
     void testReusableAgentOwnPipeHealthAccepted()
     {
         const std::string aUid = std::to_string(::getuid());
-        CPPUNIT_ASSERT(reusableWithHealth(R"({"status":"healthy","uid":")" + aUid
-                                          + R"(","uno_transport":"pipe"})"));
+        CPPUNIT_ASSERT(claimWithHealth(R"({"status":"healthy","uid":")" + aUid
+                                       + R"(","uno_transport":"pipe"})")
+                       == PortDecision::Reuse);
+    }
+
+    // GIVEN a config that names another process WHEN the env is built THEN the agent is
+    // told this process, once.
+    void testEnvNamesThisProcess()
+    {
+        const auto e = buildEnv({ { "OFFICELABS_APP_PID", "1" } });
+        CPPUNIT_ASSERT(has(e, "OFFICELABS_APP_PID=" + std::to_string(::getpid())));
+        CPPUNIT_ASSERT(!has(e, "OFFICELABS_APP_PID=1"));
+    }
+
+    // GIVEN nothing on the port WHEN the app claims it THEN Spawn.
+    void testClaimFreePortSpawns()
+    {
+        std::uint16_t nPort = 0;
+        ::close(openSocket(false, nPort));
+        CPPUNIT_ASSERT(BundledAgent::claimPort(nPort, "/nowhere") == PortDecision::Spawn);
+    }
+
+    // GIVEN a listener on the wildcard address WHEN the app claims the port THEN Blocked.
+    void testClaimWildcardListenerBlocked()
+    {
+        std::uint16_t nPort = 0;
+        const int fd = openSocket(true, nPort, INADDR_ANY);
+        const PortDecision eDecision = BundledAgent::claimPort(nPort, "/nowhere");
+        ::close(fd);
+        CPPUNIT_ASSERT(eDecision == PortDecision::Blocked);
+    }
+
+    // GIVEN an agent of another version that was started by hand, not from an app
+    // WHEN the app claims the port THEN Reuse, and it keeps running.
+    void testClaimAgentStartedByHandReused()
+    {
+        FakeAgent aAgent;
+        const std::string aServices = aAgent.services("New", "2222");
+        aAgent.start(aAgent.perl(), "1111");
+        CPPUNIT_ASSERT(BundledAgent::claimPort(aAgent.port(), aServices) == PortDecision::Reuse);
+        CPPUNIT_ASSERT(aAgent.runs());
+    }
+
+    // GIVEN the agent of this installation and version, whose app still runs
+    // WHEN the app claims the port THEN Reuse, and it keeps running.
+    void testClaimOwnAgentReused()
+    {
+        FakeAgent aAgent;
+        const std::string aServices = aAgent.services("New", "2222");
+        aAgent.start(aServices + "/python/bin/python3", "2222");
+        CPPUNIT_ASSERT(BundledAgent::claimPort(aAgent.port(), aServices) == PortDecision::Reuse);
+        CPPUNIT_ASSERT(aAgent.runs());
+    }
+
+    // GIVEN the agent of this installation from before an update WHEN the app claims the
+    // port THEN Spawn, and the old agent is gone.
+    void testClaimOlderVersionEnded()
+    {
+        FakeAgent aAgent;
+        const std::string aServices = aAgent.services("New", "2222");
+        aAgent.start(aServices + "/python/bin/python3", "1111");
+        CPPUNIT_ASSERT(BundledAgent::claimPort(aAgent.port(), aServices) == PortDecision::Spawn);
+        CPPUNIT_ASSERT(!aAgent.runs());
+    }
+
+    // GIVEN an app without a readable version WHEN it claims the port THEN Spawn: an
+    // unknown version is never taken for the same one.
+    void testClaimWithoutOwnVersionEnded()
+    {
+        FakeAgent aAgent;
+        const std::string aServices = aAgent.services("New", "");
+        aAgent.start(aServices + "/python/bin/python3", "");
+        CPPUNIT_ASSERT(BundledAgent::claimPort(aAgent.port(), aServices) == PortDecision::Spawn);
+        CPPUNIT_ASSERT(!aAgent.runs());
+    }
+
+    // GIVEN the agent of another installation with the same version WHEN the app claims
+    // the port THEN Spawn, and that agent is gone.
+    void testClaimOtherInstallationEnded()
+    {
+        FakeAgent aAgent;
+        const std::string aOther = aAgent.services("Old", "2222");
+        aAgent.start(aOther + "/python/bin/python3", "2222");
+        CPPUNIT_ASSERT(BundledAgent::claimPort(aAgent.port(), aAgent.services("New", "2222"))
+                       == PortDecision::Spawn);
+        CPPUNIT_ASSERT(!aAgent.runs());
+    }
+
+    // GIVEN the agent of this installation and version, whose app is gone WHEN the app
+    // claims the port THEN Spawn, and it is gone: it was about to end itself.
+    void testClaimAgentOfCrashedAppEnded()
+    {
+        FakeAgent aAgent;
+        const std::string aServices = aAgent.services("New", "2222");
+        aAgent.start(aServices + "/python/bin/python3", "2222", true);
+        CPPUNIT_ASSERT(BundledAgent::claimPort(aAgent.port(), aServices) == PortDecision::Spawn);
+        CPPUNIT_ASSERT(!aAgent.runs());
+    }
+
+    // GIVEN an older agent that ignores SIGTERM and has a child WHEN the app claims the
+    // port THEN Spawn, and both are gone.
+    void testClaimStubbornAgentEndedWithChild()
+    {
+        FakeAgent aAgent(nullptr, "stubborn");
+        const std::string aServices = aAgent.services("New", "2222");
+        aAgent.start(aServices + "/python/bin/python3", "1111");
+        CPPUNIT_ASSERT(aAgent.childRuns());
+        CPPUNIT_ASSERT(BundledAgent::claimPort(aAgent.port(), aServices) == PortDecision::Spawn);
+        CPPUNIT_ASSERT(!aAgent.runs());
+        CPPUNIT_ASSERT(!aAgent.childRuns());
+    }
+
+    // GIVEN an older agent that refuses this user's session token WHEN the app claims the
+    // port THEN Blocked, and it keeps running.
+    void testClaimAgentWithOtherTokenLeftAlone()
+    {
+        FakeAgent aAgent("another-token");
+        const std::string aServices = aAgent.services("New", "2222");
+        aAgent.start(aServices + "/python/bin/python3", "1111");
+        CPPUNIT_ASSERT(BundledAgent::claimPort(aAgent.port(), aServices) == PortDecision::Blocked);
+        CPPUNIT_ASSERT(aAgent.runs());
+    }
+
+    // GIVEN a program that answers without any token WHEN the app claims the port
+    // THEN Blocked, and it keeps running: it is not our agent.
+    void testClaimProgramWithoutTokenCheckLeftAlone()
+    {
+        FakeAgent aAgent("any");
+        const std::string aServices = aAgent.services("New", "2222");
+        aAgent.start(aServices + "/python/bin/python3", "1111");
+        CPPUNIT_ASSERT(BundledAgent::claimPort(aAgent.port(), aServices) == PortDecision::Blocked);
+        CPPUNIT_ASSERT(aAgent.runs());
     }
 #elif defined _WIN32
     // GIVEN this process listening on 127.0.0.1 WHEN asked whether this user owns
@@ -503,9 +760,6 @@ public:
     CPPUNIT_TEST(testParseCrlf);
     CPPUNIT_TEST(testParseTrimsAndKeepsEqualsInValue);
     CPPUNIT_TEST(testParseOverridesExisting);
-    CPPUNIT_TEST(testDecideFreeSpawns);
-    CPPUNIT_TEST(testDecideAgentReuses);
-    CPPUNIT_TEST(testDecideForeignBlocked);
     CPPUNIT_TEST(testEnvDefaults);
     CPPUNIT_TEST(testEnvConfigOverrides);
     CPPUNIT_TEST(testHealthOwnPipeAgentReusable);
@@ -525,6 +779,18 @@ public:
     CPPUNIT_TEST(testWildcardListenerRefused);
     CPPUNIT_TEST(testReusableAgentNonPipeHealthRefused);
     CPPUNIT_TEST(testReusableAgentOwnPipeHealthAccepted);
+    CPPUNIT_TEST(testEnvNamesThisProcess);
+    CPPUNIT_TEST(testClaimFreePortSpawns);
+    CPPUNIT_TEST(testClaimWildcardListenerBlocked);
+    CPPUNIT_TEST(testClaimAgentStartedByHandReused);
+    CPPUNIT_TEST(testClaimOwnAgentReused);
+    CPPUNIT_TEST(testClaimOlderVersionEnded);
+    CPPUNIT_TEST(testClaimWithoutOwnVersionEnded);
+    CPPUNIT_TEST(testClaimOtherInstallationEnded);
+    CPPUNIT_TEST(testClaimAgentOfCrashedAppEnded);
+    CPPUNIT_TEST(testClaimStubbornAgentEndedWithChild);
+    CPPUNIT_TEST(testClaimAgentWithOtherTokenLeftAlone);
+    CPPUNIT_TEST(testClaimProgramWithoutTokenCheckLeftAlone);
 #elif defined _WIN32
     CPPUNIT_TEST(testWinListenerOwnedBySelf);
     CPPUNIT_TEST(testWinIpv6LoopbackListenerOwnedBySelf);
