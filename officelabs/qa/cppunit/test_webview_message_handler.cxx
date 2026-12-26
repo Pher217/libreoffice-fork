@@ -59,6 +59,25 @@ public:
         CPPUNIT_ASSERT(isOpenableExternalUrl(u"https://officelabs.lindest.eu/device/confirm"_ustr));
     }
 
+    // GIVEN the support address the About tab shows (project#466)
+    // WHEN checked THEN it is openable.
+    void testOpenableUrlAcceptsSupportMail()
+    {
+        CPPUNIT_ASSERT(isOpenableExternalUrl(u"mailto:support@officelabs.tech"_ustr));
+    }
+
+    // GIVEN the support address with an added body WHEN checked THEN it is rejected.
+    void testOpenableUrlRejectsMailWithParameters()
+    {
+        CPPUNIT_ASSERT(!isOpenableExternalUrl(u"mailto:support@officelabs.tech?body=x"_ustr));
+    }
+
+    // GIVEN any other mail address WHEN checked THEN it is rejected.
+    void testOpenableUrlRejectsOtherMail()
+    {
+        CPPUNIT_ASSERT(!isOpenableExternalUrl(u"mailto:someone@example.com"_ustr));
+    }
+
     // GIVEN an https URL with a query string WHEN checked THEN it is
     // openable -- the device-confirm link carries a user_code parameter.
     void testOpenableUrlAcceptsQueryString()
@@ -264,6 +283,9 @@ public:
     CPPUNIT_TEST(testEscapesBackslash);
     CPPUNIT_TEST(testEmptyThemeName);
     CPPUNIT_TEST(testOpenableUrlAcceptsHttps);
+    CPPUNIT_TEST(testOpenableUrlAcceptsSupportMail);
+    CPPUNIT_TEST(testOpenableUrlRejectsMailWithParameters);
+    CPPUNIT_TEST(testOpenableUrlRejectsOtherMail);
     CPPUNIT_TEST(testOpenableUrlAcceptsQueryString);
     CPPUNIT_TEST(testOpenableUrlAcceptsDevAndProdConfirmLinks);
     CPPUNIT_TEST(testOpenableUrlRejectsHttp);

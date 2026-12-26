@@ -34,6 +34,14 @@ std::string cefRootCachePath(const std::string& rDefaultRoot, const std::string&
     return aRoot + "officelabs" + cSep + "cef_data";
 }
 
+std::string cefLogFilePath(const std::string& rBase, char cSep)
+{
+    if (rBase.empty())
+        return {};
+    return cSep == '\\' ? rBase + "\\OfficeLabs\\logs\\cef.log"
+                        : rBase + "/Library/Logs/OfficeLabs/cef.log";
+}
+
 } // namespace officelabs
 
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */

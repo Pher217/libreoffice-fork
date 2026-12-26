@@ -14,6 +14,7 @@
 
 #include <officelabs/CefCachePath.hxx>
 
+using officelabs::cefLogFilePath;
 using officelabs::cefRootCachePath;
 using officelabs::hasUserInstallationOverride;
 
@@ -101,6 +102,26 @@ public:
         CPPUNIT_ASSERT_EQUAL(std::string(), cefRootCachePath("", "", '/'));
     }
 
+    // GIVEN a macOS home WHEN the log path is computed
+    // THEN it is in the user's log folder, not in /tmp.
+    void testMacLogIsPerUser()
+    {
+        CPPUNIT_ASSERT_EQUAL(std::string("/Users/u/Library/Logs/OfficeLabs/cef.log"),
+                             cefLogFilePath("/Users/u", '/'));
+    }
+
+    // GIVEN %LOCALAPPDATA% WHEN the log path is computed
+    // THEN it is in OfficeLabs\\logs, which the agent empties.
+    void testWindowsLogIsPerUser()
+    {
+        CPPUNIT_ASSERT_EQUAL(std::string("C:\\Users\\u\\AppData\\Local\\OfficeLabs\\logs\\cef.log"),
+                             cefLogFilePath("C:\\Users\\u\\AppData\\Local", '\\'));
+    }
+
+    // GIVEN no base folder WHEN the log path is computed THEN it is empty
+    // (the caller turns logging off).
+    void testNoBaseHasNoLog() { CPPUNIT_ASSERT_EQUAL(std::string(), cefLogFilePath("", '/')); }
+
     CPPUNIT_TEST_SUITE(CefCachePathTest);
     CPPUNIT_TEST(testNoOverride);
     CPPUNIT_TEST(testArgOverride);
@@ -113,6 +134,9 @@ public:
     CPPUNIT_TEST(testTrailingSeparator);
     CPPUNIT_TEST(testWindowsSeparator);
     CPPUNIT_TEST(testNoDefaultRootStaysEmpty);
+    CPPUNIT_TEST(testMacLogIsPerUser);
+    CPPUNIT_TEST(testWindowsLogIsPerUser);
+    CPPUNIT_TEST(testNoBaseHasNoLog);
     CPPUNIT_TEST_SUITE_END();
 };
 

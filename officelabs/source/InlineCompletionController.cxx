@@ -308,8 +308,7 @@ sal_Bool SAL_CALL InlineCompletionController::keyPressed(const css::awt::KeyEven
         {
             const OUString sRemainder = m_sSuggestion.copy(1);
             SAL_INFO("officelabs.inline",
-                     "type-through: consumed '" << OUString(cTyped)
-                     << "', " << sRemainder.getLength() << " left");
+                     "type-through: consumed one character, " << sRemainder.getLength() << " left");
 
             // The document has not been touched by this key yet -- Writer may
             // buffer it behind a pending-input timer, or run autocorrect on
