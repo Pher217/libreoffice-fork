@@ -29,6 +29,13 @@ $(eval $(call gb_Package_add_files,cef,$(LIBO_BIN_FOLDER),\
 ))
 endif
 
+# The licence and third-party credits of the CEF distribution travel with its
+# binaries, next to LICENSE and NOTICE: the install root, or Contents/Resources on
+# macOS. Both files sit one level above Release/.
+officelabs_cef_LICENSE_DIR := $(if $(filter MACOSX,$(OS)),Resources/)
+$(eval $(call gb_Package_add_file,cef,$(officelabs_cef_LICENSE_DIR)CEF-LICENSE.txt,../LICENSE.txt))
+$(eval $(call gb_Package_add_file,cef,$(officelabs_cef_LICENSE_DIR)CEF-CREDITS.html,../CREDITS.html))
+
 endif
 
 # vim: set noet sw=4 ts=4:
