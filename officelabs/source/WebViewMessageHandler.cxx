@@ -21,6 +21,7 @@
 #include <officelabs/WebViewPanel.hxx>
 #include <officelabs/DocumentController.hxx>
 #include <officelabs/AgentIdentity.hxx>
+#include <officelabs/BrowserStorage.hxx>
 #include <officelabs/ConsentBridge.hxx>
 #include <officelabs/InlineCompletionEligibility.hxx>
 
@@ -209,7 +210,7 @@ void WebViewMessageHandler::setPanel(WebViewPanel* pPanel)
 }
 
 bool WebViewMessageHandler::OnQuery(
-    CefRefPtr<CefBrowser> /*browser*/,
+    CefRefPtr<CefBrowser> browser,
     CefRefPtr<CefFrame> frame,
     int64_t /*query_id*/,
     const CefString& request,
@@ -312,6 +313,18 @@ bool WebViewMessageHandler::OnQuery(
         || req.find("\"type\": \"authStateChanged\"") != std::string::npos)
     {
         handleAuthStateChanged(callback);
+        return true;
+    }
+
+    if (req.find("\"type\":\"clearBrowserStorage\"") != std::string::npos
+        || req.find("\"type\": \"clearBrowserStorage\"") != std::string::npos)
+    {
+        officelabs::clearBrowserStorage(browser, [callback](bool bCleared) {
+            if (bCleared)
+                callback->Success("{\"success\":true}");
+            else
+                callback->Failure(500, "The browser storage was not cleared");
+        });
         return true;
     }
 

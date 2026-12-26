@@ -117,6 +117,7 @@ endif
 
 # Sources shared by all CEF platforms.
 $(eval $(call gb_Library_add_exception_objects,officelabs,\
+    officelabs/source/BrowserStorage \
     officelabs/source/CefInit \
     officelabs/source/ConsentBridge \
     officelabs/source/AgentHttp \
