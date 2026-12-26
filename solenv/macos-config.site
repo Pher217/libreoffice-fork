@@ -1,0 +1,21 @@
+# Read by the configure scripts of the bundled external libraries (CONFIG_SITE,
+# set in gbuild/platform/macosx.mk).
+#
+# Autoconf only asks whether the SDK has a function. These are newer than the
+# oldest macOS we build for (14), so a library that uses one does not load or
+# crashes there. Review the list when the SDK or the minimum version changes.
+ac_cv_func_dup3=no
+ac_cv_func_fchflagsat=no
+ac_cv_func_fdclosedir=no
+ac_cv_func_fdscandir=no
+ac_cv_func_fdscandir_b=no
+ac_cv_func_funmount=no
+ac_cv_func_getumask=no
+ac_cv_func_pipe2=no
+ac_cv_func_posix_spawn_file_actions_addchdir=no
+ac_cv_func_posix_spawn_file_actions_addfchdir=no
+ac_cv_func_posix_spawnattr_set_4k_page_size_np=no
+ac_cv_func_scandirat=no
+ac_cv_func_scandirat_b=no
+ac_cv_func_strchrnul=no
+ac_cv_have_decl_strchrnul=no
