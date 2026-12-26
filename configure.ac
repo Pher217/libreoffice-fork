@@ -14854,7 +14854,11 @@ if test "$need_meson" = "yes"; then
                     fi
                 else
                     AC_MSG_RESULT([no])
-                    AC_MSG_ERROR([meson incompatible with the specified python. Try using a different python runtime or a plain release of meson by adding PYTHON=/other/python.version and/or MESON=/path/to/meson.py to autogen.input])
+                    # A packaged meson only imports under the python it was installed
+                    # for; the internal copy (download.lst) runs with any of them.
+                    AC_MSG_WARN([meson cannot run with $PYTHON_FOR_BUILD, using internal copy])
+                    BUILD_TYPE="$BUILD_TYPE MESON"
+                    MESON='$(gb_UnpackedTarball_workdir)/meson/meson.py'
                 fi
             fi
         fi
