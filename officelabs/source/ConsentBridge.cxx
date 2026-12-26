@@ -3,19 +3,24 @@
 #include <officelabs/ConsentBridge.hxx>
 #include <officelabs/AgentHttp.hxx>
 #include <officelabs/AgentIdentity.hxx>
+#include <officelabs/ConsentFront.hxx>
+#include <officelabs/ConsentPolicy.hxx>
 
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 
 #include <rtl/strbuf.hxx>
-#include <rtl/ustrbuf.hxx>
 #include <sal/log.hxx>
 #include <tools/link.hxx>
+#include <vcl/event.hxx>
 #include <vcl/svapp.hxx>
 #include <vcl/timer.hxx>
 #include <vcl/vclenum.hxx>
 #include <vcl/weld/MessageDialog.hxx>
+#include <vcl/weld/weld.hxx>
 
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <sstream>
 #include <thread>
@@ -37,11 +42,17 @@ void postToVclThread(std::function<void()> fn)
     Application::PostUserEvent(LINK_NONMEMBER(pData, VclDispatchCb));
 }
 
-// The challenge lives 90 s and the UNO bridge read-timeout kills the
-// subprocess at 110 s. Deny well before both so a user who wandered off
-// cannot take the bridge down with them.
-const int DIALOG_TIMEOUT_SECONDS = 45;
 const long HTTP_TIMEOUT_SECONDS = 10;
+
+/// One approval at a time, from the request to the answer.
+std::atomic<bool> g_bApprovalRunning(false);
+
+sal_uInt64 nowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 boost::property_tree::ptree parseJson(const std::string& rBody)
 {
@@ -82,46 +93,32 @@ OString jsonEscape(const OString& rValue)
     return aOut.makeStringAndClear();
 }
 
-OUString describeRequest(const boost::property_tree::ptree& rChallenge)
+ConsentQuestion readQuestion(const boost::property_tree::ptree& rChallenge)
 {
     // What the user reads must bound what the grant authorises.
     //
     // macro_id is validated against a stored macro, and the digest the grant is
     // keyed on is resolved by the agent, so the macro named here is the macro
-    // that runs. Capabilities are *proposed* by the page, but only from a fixed
-    // five-value allowlist -- never free text -- and consume_grant refuses any
-    // run needing a capability the grant does not carry. So the page can make
-    // this prompt scarier than necessary; it cannot make it tamer than the truth,
-    // which is the direction that matters. (Deriving them agent-side would drop
-    // even the over-statement; tracked as follow-up, not a gate here.)
+    // that runs. macro_name and document_title are filled in by the agent, from
+    // the stored macro and from the document in front; they are empty when the
+    // page asked for the challenge itself. A capability the run needs but the
+    // grant does not carry makes the agent refuse the run, so the list can say
+    // too much but never too little.
     //
-    // document_identity is deliberately NOT shown. The agent copies it verbatim
-    // from the page's challenge request and never verifies it (its own
-    // consume_grant docstring says so), so printing it would put attacker-chosen
-    // text on the line a user reads to decide whether to trust this. Labelling
-    // it "unverified" would not help: the reassuring string is still the
-    // attacker's. It can return when D12 supplies a verified identity.
-    const std::string aMacro = rChallenge.get<std::string>("macro_id", "(unknown macro)");
-
-    OUStringBuffer aCaps;
+    // document_identity is deliberately NOT shown. In a challenge the page asked
+    // for, the agent copies it verbatim from the request, so printing it would
+    // put attacker-chosen text on the line a user reads to decide whether to
+    // trust this.
+    ConsentQuestion aQuestion;
+    aQuestion.sMacroName = rChallenge.get<std::string>("macro_name", "");
+    aQuestion.sMacroId = rChallenge.get<std::string>("macro_id", "");
+    aQuestion.sDocumentTitle = rChallenge.get<std::string>("document_title", "");
     if (const auto aNode = rChallenge.get_child_optional("capabilities"))
     {
         for (const auto& rItem : *aNode)
-        {
-            if (!aCaps.isEmpty())
-                aCaps.append(", ");
-            aCaps.appendAscii(rItem.second.data().c_str());
-        }
+            aQuestion.aPowers.push_back(rItem.second.data());
     }
-    if (aCaps.isEmpty())
-        aCaps.append("(none declared)");
-
-    OUStringBuffer aText;
-    aText.append("A macro is asking permission to run with elevated powers.\n\n");
-    aText.append("Macro: ").appendAscii(aMacro.c_str()).append("\n");
-    aText.append("Requesting: ").append(aCaps.makeStringAndClear()).append("\n");
-    aText.append("\nThis authorises ONE run. Allow only if you started this.");
-    return aText.makeStringAndClear();
+    return aQuestion;
 }
 
 /// The dialog result, plus everything the follow-up HTTP needs.
@@ -184,60 +181,208 @@ void finishOnWorker(std::shared_ptr<PendingConsent> pPending, bool bApproved)
     }).detach();
 }
 
-/// Auto-deny timer.
+/// The approval window, from the request to the answer.
 ///
-/// A modal left open past the UNO bridge's 110 s read-timeout gets the bridge
-/// subprocess killed and respawned, so the dialog must answer itself long
-/// before that if the user has walked away. Denial is the safe default.
-class ConsentTimeout : public Timer
+/// Lives on the VCL main thread and holds itself until there is an answer.
+/// Every way out ends in finish(), and only ConsentGuard::allow() makes it a yes.
+class ConsentWindow final : public std::enable_shared_from_this<ConsentWindow>
 {
-    std::shared_ptr<weld::MessageDialog> mxDialog;
-
 public:
-    explicit ConsentTimeout(std::shared_ptr<weld::MessageDialog> xDialog)
-        : Timer("officelabs consent timeout")
-        , mxDialog(std::move(xDialog))
+    explicit ConsentWindow(std::shared_ptr<PendingConsent> pPending)
+        : m_pPending(std::move(pPending))
+        , m_aGuard(nowMs())
+        , m_aTimer("officelabs consent window")
     {
-        SetTimeout(DIALOG_TIMEOUT_SECONDS * 1000);
+        m_aTimer.SetTimeout(kConsentLookIntervalMs);
+        m_aTimer.SetInvokeHandler(LINK(this, ConsentWindow, LookHdl));
     }
 
-    void Invoke() override
+    void start()
     {
-        SAL_INFO("officelabs.cef", "consent dialog timed out; denying");
-        mxDialog->response(RET_NO);
+        m_pSelf = shared_from_this();
+        m_aTimer.Start();
+        look();
+    }
+
+private:
+    std::shared_ptr<PendingConsent> m_pPending;
+    ConsentGuard m_aGuard;
+    AutoTimer m_aTimer;
+    std::shared_ptr<weld::MessageDialog> m_xDialog;
+    // Hold these as long as the dialog: a welded button takes its handler with it.
+    std::unique_ptr<weld::Button> m_xAllow;
+    std::unique_ptr<weld::Button> m_xRefuse;
+    std::shared_ptr<ConsentWindow> m_pSelf;
+    sal_IntPtr m_nAttention = 0;
+    bool m_bWasInFront = false;
+
+    DECL_LINK(LookHdl, Timer*, void);
+    DECL_LINK(AllowHdl, weld::Button&, void);
+    DECL_LINK(ShortcutHdl, weld::Widget&, bool);
+    DECL_LINK(KeyPressHdl, const KeyEvent&, bool);
+    DECL_LINK(KeyReleaseHdl, const KeyEvent&, bool);
+
+    bool isInFront() const
+    {
+        return m_xDialog && consentWindowInFront(m_xDialog->get_system_data());
+    }
+
+    void look()
+    {
+        // The document under the window was closed, and VCL took the window with
+        // it. It does not call back in that case.
+        if (m_xDialog && !m_xDialog->get_visible())
+        {
+            finish();
+            return;
+        }
+
+        const bool bInFront = isInFront();
+        switch (m_aGuard.look(nowMs(), consentAppInFront(), bInFront))
+        {
+            case ConsentStep::AskForAttention:
+                m_nAttention = consentAskForAttention();
+                return;
+            case ConsentStep::ShowWindow:
+                show();
+                return;
+            case ConsentStep::Refuse:
+                SAL_INFO("officelabs.cef", "consent window timed out; denying");
+                if (m_xDialog)
+                    m_xDialog->response(RET_NO);
+                finish();
+                return;
+            case ConsentStep::None:
+                break;
+        }
+        if (!m_xAllow)
+            return;
+
+        if (m_aGuard.canAllow() != m_xAllow->get_sensitive())
+            m_xAllow->set_sensitive(m_aGuard.canAllow());
+        // Start on "Don't run" each time the user comes back. Only while in
+        // front: VCL raises a window to give it the focus.
+        if (bInFront && !m_bWasInFront)
+            m_xRefuse->grab_focus();
+        m_bWasInFront = bInFront;
+    }
+
+    void show()
+    {
+        stopAskingForAttention();
+
+        m_xDialog.reset(Application::CreateMessageDialog(nullptr, VclMessageType::Question,
+                                                         VclButtonsType::YesNo,
+                                                         u"This macro needs your approval"_ustr));
+        if (m_xDialog)
+        {
+            m_xAllow = m_xDialog->weld_button_for_response(RET_YES);
+            m_xRefuse = m_xDialog->weld_button_for_response(RET_NO);
+        }
+        if (!m_xAllow || !m_xRefuse)
+        {
+            // Headless, no frame, or out of memory. Deny rather than crash: the
+            // caller is waiting on a callback that must fire exactly once.
+            SAL_WARN("officelabs.cef", "could not create the consent dialog; denying");
+            finish();
+            return;
+        }
+
+        m_xDialog->set_title(u"OfficeLabs \u2014 allow this macro to run?"_ustr);
+        m_xDialog->set_secondary_text(m_pPending->sPrompt);
+        m_xAllow->set_sensitive(false);
+        m_xAllow->connect_clicked(LINK(this, ConsentWindow, AllowHdl));
+        m_xAllow->connect_mnemonic_activate(LINK(this, ConsentWindow, ShortcutHdl));
+        m_xDialog->connect_key_press(LINK(this, ConsentWindow, KeyPressHdl));
+        m_xDialog->connect_key_release(LINK(this, ConsentWindow, KeyReleaseHdl));
+        setLabels();
+
+        if (!m_xDialog->runAsync(m_xDialog, [this](sal_Int32) { finish(); }))
+        {
+            SAL_WARN("officelabs.cef", "could not show the consent dialog; denying");
+            finish();
+            return;
+        }
+        // VCL gives every button a letter shortcut when it shows a window. The
+        // letters do nothing here, so take their underlines away again.
+        setLabels();
+    }
+
+    void setLabels()
+    {
+        m_xAllow->set_label(u"Allow this run"_ustr);
+        m_xRefuse->set_label(u"Don\u2019t run"_ustr);
+    }
+
+    void stopAskingForAttention()
+    {
+        consentStopAskingForAttention(m_nAttention);
+        m_nAttention = 0;
+    }
+
+    void finish()
+    {
+        if (!m_pSelf)
+            return;
+        m_aTimer.Stop();
+        stopAskingForAttention();
+        finishOnWorker(m_pPending, m_aGuard.close());
+        // Let go later: VCL may be inside one of our handlers right now.
+        postToVclThread([pSelf = std::move(m_pSelf)]() {});
     }
 };
 
-/// Show the dialog on the VCL main thread, without holding it open.
-void showDialog(const std::shared_ptr<PendingConsent>& pPending)
+IMPL_LINK_NOARG(ConsentWindow, LookHdl, Timer*, void) { look(); }
+
+IMPL_LINK_NOARG(ConsentWindow, AllowHdl, weld::Button&, void)
 {
-    std::shared_ptr<weld::MessageDialog> xDialog(Application::CreateMessageDialog(
-        nullptr, VclMessageType::Question, VclButtonsType::YesNo, pPending->sPrompt));
-    if (!xDialog)
-    {
-        // Headless, no frame, or out of memory. Deny rather than crash: the
-        // caller is waiting on a callback that must fire exactly once.
-        SAL_WARN("officelabs.cef", "could not create the consent dialog; denying");
-        finishOnWorker(pPending, false);
-        return;
-    }
-    xDialog->set_title(u"OfficeLabs \u2014 allow this macro to run?"_ustr);
+    if (m_aGuard.allow(nowMs(), isInFront()))
+        m_xDialog->response(RET_YES);
+}
 
-    auto pTimer = std::make_shared<ConsentTimeout>(xDialog);
-    pTimer->Start();
+/// True: the shortcut is dealt with, do not press the button.
+IMPL_LINK_NOARG(ConsentWindow, ShortcutHdl, weld::Widget&, bool) { return true; }
 
-    xDialog->runAsync(xDialog, [pPending, pTimer, xDialog](sal_Int32 nResult) {
-        pTimer->Stop();
-        finishOnWorker(pPending, nResult == RET_YES);
-    });
+/// True: the key is dealt with, do not pass it on.
+IMPL_LINK(ConsentWindow, KeyPressHdl, const KeyEvent&, rEvent, bool)
+{
+    if (m_aGuard.key(rEvent.GetKeyCode().GetCode(), m_xAllow->has_focus()))
+        return false;
+    // As if the window had just come to the front: "Allow" off, focus on "Don't run".
+    m_bWasInFront = false;
+    look();
+    return true;
+}
+
+IMPL_LINK(ConsentWindow, KeyReleaseHdl, const KeyEvent&, rEvent, bool)
+{
+    return !consentKeyMayPass(rEvent.GetKeyCode().GetCode(), m_xAllow->has_focus());
 }
 
 } // anonymous namespace
 
-int consentDialogTimeoutSeconds() { return DIALOG_TIMEOUT_SECONDS; }
+int consentDialogTimeoutSeconds() { return kConsentOpenMs / 1000; }
 
 void requestConsentAsync(const OString& rChallengeId, std::function<void(ConsentOutcome)> fnDone)
 {
+    ConsentOutcome aRefused;
+    if (!consentIdIsValid(rChallengeId))
+    {
+        aRefused.sError = "invalid challenge";
+        fnDone(aRefused);
+        return;
+    }
+    if (g_bApprovalRunning.exchange(true))
+    {
+        aRefused.sError = "another approval is open";
+        fnDone(aRefused);
+        return;
+    }
+    fnDone = [fnDone](ConsentOutcome aOutcome) {
+        g_bApprovalRunning = false;
+        fnDone(std::move(aOutcome));
+    };
+
     // Fetch on a worker: this is called from the browser UI thread.
     std::thread([rChallengeId, fnDone]() {
         ConsentOutcome aOutcome;
@@ -275,18 +420,28 @@ void requestConsentAsync(const OString& rChallengeId, std::function<void(Consent
             return;
         }
 
+        // Describe what the AGENT says is being asked, never what the page said,
+        // and sign only what the window shows.
+        const ConsentQuestion aQuestion = readQuestion(aTree);
+        if (!consentPayloadMatches(aPayload, rChallengeId, aQuestion))
+        {
+            SAL_WARN("officelabs.cef", "consent payload differs from the challenge");
+            aOutcome.sError = "challenge does not match";
+            fnDone(aOutcome);
+            return;
+        }
+
         auto pPending = std::make_shared<PendingConsent>();
         pPending->sChallengeId = rChallengeId;
         pPending->sPayload = OString(aPayload.c_str(), aPayload.size());
         pPending->sSessionToken = sSessionToken;
         pPending->sInstallProof = sProof;
         pPending->aSecret = aSecret;
-        // Describe what the AGENT says is being asked, never what the page said.
-        pPending->sPrompt = describeRequest(aTree);
+        pPending->sPrompt = consentPrompt(aQuestion);
         pPending->fnDone = fnDone;
 
         // The dialog must be created and shown on the VCL main thread.
-        postToVclThread([pPending]() { showDialog(pPending); });
+        postToVclThread([pPending]() { std::make_shared<ConsentWindow>(pPending)->start(); });
     }).detach();
 }
 
