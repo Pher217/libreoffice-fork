@@ -45,6 +45,7 @@
 #include <comphelper/processfactory.hxx>
 #include <cppuhelper/implbase.hxx>
 
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -57,7 +58,6 @@
 #include <sys/stat.h>
 #include <pthread.h>
 #include <dlfcn.h>
-#include <cstdio>
 #endif
 
 
@@ -238,6 +238,7 @@ bool CefInit::initialize()
     // profile: a shared one blanks the second office's sidebar and opens a
     // chrome://newtab window in the first (project#367, CefCachePath.hxx).
     const std::string profileDir = explicitProfileDir();
+    std::string logFile;
 #ifdef _WIN32
     {
         const char* localAppData = std::getenv("LOCALAPPDATA");
@@ -255,6 +256,13 @@ bool CefInit::initialize()
             CefString(&settings.cache_path).FromString(profileCache);
             SAL_INFO("officelabs.cef", "CEF cache: " << rootCache);
         }
+        logFile = cefLogFilePath(localAppData ? localAppData : "", '\\');
+        OUString sLogDirUrl;
+        if (!logFile.empty()
+            && osl::FileBase::getFileURLFromSystemPath(
+                   OUString::fromUtf8(logFile.substr(0, logFile.rfind('\\'))), sLogDirUrl)
+                   == osl::FileBase::E_None)
+            osl::Directory::createPath(sLogDirUrl); // E_EXIST is fine
     }
 #elif defined(MACOSX)
     {
@@ -263,7 +271,16 @@ bool CefInit::initialize()
         // app bundle's own Contents/). CEF will not create missing parent
         // directories, and a missing cache_path forces incognito mode and loses
         // localStorage on the first run, so create the dirs up front.
+        auto mkdirp = [](const std::string& path) {
+            std::size_t pos = 0;
+            while ((pos = path.find('/', pos + 1)) != std::string::npos)
+                ::mkdir(path.substr(0, pos).c_str(), 0700);
+            ::mkdir(path.c_str(), 0700); // final component (EEXIST is fine)
+        };
         const char* home = std::getenv("HOME");
+        logFile = cefLogFilePath(home ? home : "", '/');
+        if (!logFile.empty())
+            mkdirp(logFile.substr(0, logFile.rfind('/')));
         const std::string rootCache = cefRootCachePath(
             home ? std::string(home) + "/Library/Application Support/OfficeLabs/cef_data"
                  : std::string(),
@@ -272,12 +289,6 @@ bool CefInit::initialize()
         {
             std::string profileCache = rootCache + "/Default";
 
-            auto mkdirp = [](const std::string& path) {
-                std::size_t pos = 0;
-                while ((pos = path.find('/', pos + 1)) != std::string::npos)
-                    ::mkdir(path.substr(0, pos).c_str(), 0700);
-                ::mkdir(path.c_str(), 0700); // final component (EEXIST is fine)
-            };
             mkdirp(rootCache);
             mkdirp(profileCache);
 
@@ -292,13 +303,11 @@ bool CefInit::initialize()
     }
 #endif
 
-    // Log settings
-    // officelabs.cef Phase-1 instrumentation: the previous relative path
-    // was silently unwritable (GUI app bundles run with cwd "/"), so
-    // Chromium's own init log - the best explainer of init failures - was
-    // never produced. Use an absolute path and verbose severity instead.
-    settings.log_severity = LOGSEVERITY_VERBOSE;
-    CefString(&settings.log_file).FromASCII("/tmp/officelabs_cef_debug.log");
+    // Chromium logs page console output, so warnings only, in a per-user file.
+    // Versions up to the first 1.0.0 build logged everything to a shared /tmp file.
+    std::remove("/tmp/officelabs_cef_debug.log");
+    settings.log_severity = logFile.empty() ? LOGSEVERITY_DISABLE : LOGSEVERITY_WARNING;
+    CefString(&settings.log_file).FromString(logFile);
 
     SAL_INFO("officelabs.cef", "Initializing CEF with subprocess: " << utf8Path);
 

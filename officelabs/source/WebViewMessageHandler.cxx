@@ -173,7 +173,10 @@ bool isOpenableExternalUrl(const OUString& rUrl)
     // content, and this is the only check before that handoff. https only:
     // file://, javascript:, data:, mailto:, a bare path, or anything else
     // either escapes "show the user a page" or hands a native handler
-    // attacker-chosen input.
+    // attacker-chosen input. The one exception is our own support address,
+    // matched whole, so no recipient, subject or body can be injected.
+    if (rUrl == "mailto:support@officelabs.tech")
+        return true;
     if (!rUrl.startsWith("https://"))
         return false;
 
@@ -232,7 +235,7 @@ bool WebViewMessageHandler::OnQuery(
     }
 
     std::string req = request.ToString();
-    SAL_INFO("officelabs.cef", "cefQuery received: " << req.substr(0, 100));
+    SAL_INFO("officelabs.cef", "cefQuery received, " << req.size() << " bytes");
 
     // Route based on "type" field in JSON
     if (req.find("\"type\":\"getDocument\"") != std::string::npos
@@ -313,7 +316,7 @@ bool WebViewMessageHandler::OnQuery(
     }
 
     // Unknown request type
-    SAL_WARN("officelabs.cef", "Unknown cefQuery type: " << req.substr(0, 50));
+    SAL_WARN("officelabs.cef", "Unknown cefQuery type, " << req.size() << " bytes");
     callback->Failure(404, "Unknown request type");
     return true;
 }

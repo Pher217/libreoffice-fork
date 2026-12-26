@@ -38,6 +38,11 @@ OFFICELABS_DLLPUBLIC bool hasUserInstallationOverride(const std::vector<std::str
 OFFICELABS_DLLPUBLIC std::string cefRootCachePath(const std::string& rDefaultRoot,
                                                   const std::string& rProfileDir, char cSep);
 
+/// Where Chromium writes its log: a per-user file inside the folder that "Delete all
+/// local data" empties, never a shared one. rBase is $HOME on macOS and %LOCALAPPDATA%
+/// on Windows (cSep '\\'); empty in, empty out.
+OFFICELABS_DLLPUBLIC std::string cefLogFilePath(const std::string& rBase, char cSep);
+
 } // namespace officelabs
 
 #endif // INCLUDED_OFFICELABS_CEFCACHEPATH_HXX
