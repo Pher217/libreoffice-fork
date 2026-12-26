@@ -252,6 +252,7 @@ bool CefInit::initialize()
             if (osl::FileBase::getFileURLFromSystemPath(OUString::fromUtf8(profileCache), sCacheUrl)
                 == osl::FileBase::E_None)
                 osl::Directory::createPath(sCacheUrl); // E_EXIST is fine
+            clearBrowserCache(rootCache);
             CefString(&settings.root_cache_path).FromString(rootCache);
             CefString(&settings.cache_path).FromString(profileCache);
             SAL_INFO("officelabs.cef", "CEF cache: " << rootCache);
@@ -292,6 +293,7 @@ bool CefInit::initialize()
             mkdirp(rootCache);
             mkdirp(profileCache);
 
+            clearBrowserCache(rootCache);
             CefString(&settings.root_cache_path).FromString(rootCache);
             CefString(&settings.cache_path).FromString(profileCache);
             SAL_INFO("officelabs.cef", "CEF cache: " << rootCache);
