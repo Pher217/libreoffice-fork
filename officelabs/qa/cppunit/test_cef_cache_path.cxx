@@ -166,6 +166,10 @@ public:
         write(profile() / "GPUCache" / "data_0");
         write(profile() / "Local Storage" / "leveldb" / "000003.log");
         write(root() / "Local State");
+        write(caches() / "OfficeLabs" / "cef_data" / "Default" / "Cache" / "Cache_Data" / "0789_0");
+        write(caches() / "OfficeLabs" / "cef_data" / "Default" / "Code Cache" / "js" / "index");
+        write(caches() / "OfficeLabs" / "other");
+        write(caches() / "com.example.app" / "Default" / "Cache" / "x");
     }
 
     void tearDown() override
@@ -207,15 +211,64 @@ public:
         CPPUNIT_ASSERT(names(profile()) == (Names{ "Code Cache", "GPUCache", "Local Storage" }));
     }
 
-    // GIVEN a browser cache WHEN it is cleared
-    // THEN the folder is gone when the call returns and the files soon after.
-    void testClear()
+    // GIVEN the default profile, with a cache of its own and one in the user's cache folder
+    // WHEN the cache is cleared
+    // THEN both folders are gone when the call returns, the files soon after, and everything
+    //      else in the user's cache folder is still there.
+    void testClearTheDefaultProfile()
     {
-        officelabs::clearBrowserCache(rootUtf8());
+        officelabs::clearBrowserCache(rootUtf8(), "", caches().generic_string());
         CPPUNIT_ASSERT(!fs::exists(profile() / "Cache"));
-        for (int i = 0; i < 500 && fs::exists(profile() / "old_Cache_0"); ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CPPUNIT_ASSERT(!fs::exists(caches() / "OfficeLabs" / "cef_data" / "Default" / "Cache"));
+        waitForRemoval();
         CPPUNIT_ASSERT(names(profile()) == (Names{ "Code Cache", "GPUCache", "Local Storage" }));
+        CPPUNIT_ASSERT(files(caches())
+                       == (Names{ "OfficeLabs/cef_data/Default/Code Cache/js/index",
+                                  "OfficeLabs/other", "com.example.app/Default/Cache/x" }));
+    }
+
+    // GIVEN another profile WHEN its cache is cleared
+    // THEN the default profile's cache in the user's cache folder is still there.
+    void testClearAnotherProfile()
+    {
+        const Names aBefore = files(caches());
+        officelabs::clearBrowserCache(rootUtf8(), "/Users/u/profile", caches().generic_string());
+        CPPUNIT_ASSERT(!fs::exists(profile() / "Cache"));
+        waitForRemoval();
+        CPPUNIT_ASSERT(files(caches()) == aBefore);
+    }
+
+    // GIVEN a system that names no cache folder, as on Windows
+    // WHEN the default profile's cache is cleared THEN only the profile's own is gone.
+    void testClearWithoutACacheFolder()
+    {
+        const Names aBefore = files(caches());
+        officelabs::clearBrowserCache(rootUtf8(), "", "");
+        CPPUNIT_ASSERT(!fs::exists(profile() / "Cache"));
+        waitForRemoval();
+        CPPUNIT_ASSERT(files(caches()) == aBefore);
+    }
+
+    // GIVEN a link at any place on the way to the cache in the user's cache folder
+    // WHEN it is to be set aside THEN the link and what it points to are untouched.
+    void testALinkInTheCacheFolderIsNotFollowed()
+    {
+        const fs::path aDefault = caches() / "OfficeLabs" / "cef_data" / "Default";
+        for (const fs::path& rPlace : { aDefault / "Cache", aDefault, aDefault.parent_path(),
+                                        caches() / "OfficeLabs", caches() })
+        {
+            const fs::path aMoved = m_aBase / "moved";
+            fs::rename(rPlace, aMoved);
+            if (!link(aMoved, rPlace))
+                return;
+            const Names aBefore = files(aMoved);
+            CPPUNIT_ASSERT(!officelabs::setAsideDefaultProfileCache(caches().generic_string(), rootUtf8()));
+            CPPUNIT_ASSERT(fs::is_symlink(rPlace));
+            CPPUNIT_ASSERT(files(aMoved) == aBefore);
+            fs::remove(rPlace);
+            fs::rename(aMoved, rPlace);
+        }
+        CPPUNIT_ASSERT(officelabs::setAsideDefaultProfileCache(caches().generic_string(), rootUtf8()));
     }
 
     // GIVEN the first start, without a profile, and no known place for one
@@ -227,7 +280,7 @@ public:
         const std::string aNew = (m_aBase / "new").generic_string();
         CPPUNIT_ASSERT(!officelabs::setAsideBrowserCache(aNew));
         officelabs::removeSetAsideBrowserCaches(aNew);
-        CPPUNIT_ASSERT(names(m_aBase) == (Names{ "cef_data", "documents" }));
+        CPPUNIT_ASSERT(names(m_aBase) == (Names{ "Caches", "cef_data", "documents" }));
     }
 
     // GIVEN a link in place of the cache, the profile or the root folder
@@ -283,7 +336,10 @@ public:
     CPPUNIT_TEST(testCacheIsSetAside);
     CPPUNIT_TEST(testOnlyTheCacheIsRemoved);
     CPPUNIT_TEST(testAnInterruptedRemovalIsFinished);
-    CPPUNIT_TEST(testClear);
+    CPPUNIT_TEST(testClearTheDefaultProfile);
+    CPPUNIT_TEST(testClearAnotherProfile);
+    CPPUNIT_TEST(testClearWithoutACacheFolder);
+    CPPUNIT_TEST(testALinkInTheCacheFolderIsNotFollowed);
     CPPUNIT_TEST(testWithoutAProfile);
     CPPUNIT_TEST(testALinkIsNotFollowed);
     CPPUNIT_TEST(testALinkInTheCacheIsNotFollowed);
@@ -295,7 +351,21 @@ public:
 private:
     fs::path root() const { return m_aBase / "cef_data"; }
     fs::path profile() const { return root() / "Default"; }
+    fs::path caches() const { return m_aBase / "Caches"; }
     std::string rootUtf8() const { return root().generic_string(); }
+
+    void waitForRemoval() const
+    {
+        const auto isSetAside = [](const std::string& rName) { return rName.starts_with("old_"); };
+        for (int i = 0; i < 500; ++i)
+        {
+            const Names aNames = names(profile());
+            if (std::none_of(aNames.begin(), aNames.end(), isSetAside))
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CPPUNIT_FAIL("the files were not deleted");
+    }
 
     static void write(const fs::path& rPath)
     {
