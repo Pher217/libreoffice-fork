@@ -9,6 +9,36 @@
 
 #include <officelabs/CefCachePath.hxx>
 
+#include <sal/log.hxx>
+
+#include <exception>
+#include <filesystem>
+#include <system_error>
+#include <thread>
+
+namespace {
+
+namespace fs = std::filesystem;
+
+const char aSetAsidePrefix[] = "old_Cache_";
+
+/// A folder itself, not a link or a Windows junction to one.
+bool isFolder(const fs::path& rPath)
+{
+    std::error_code aError;
+    return fs::symlink_status(rPath, aError).type() == fs::file_type::directory;
+}
+
+/// rRootCache/Default, or an empty path when that is not a folder of ours.
+fs::path browserProfile(const std::string& rRootCache)
+{
+    const fs::path aRoot(std::u8string(rRootCache.begin(), rRootCache.end()));
+    const fs::path aProfile = aRoot / "Default";
+    return isFolder(aRoot) && isFolder(aProfile) ? aProfile : fs::path();
+}
+
+} // anonymous namespace
+
 namespace officelabs {
 
 bool hasUserInstallationOverride(const std::vector<std::string>& rArgs, const char* pEnvValue)
@@ -40,6 +70,70 @@ std::string cefLogFilePath(const std::string& rBase, char cSep)
         return {};
     return cSep == '\\' ? rBase + "\\OfficeLabs\\logs\\cef.log"
                         : rBase + "/Library/Logs/OfficeLabs/cef.log";
+}
+
+bool setAsideBrowserCache(const std::string& rRootCache) noexcept
+{
+    try
+    {
+        const fs::path aProfile = browserProfile(rRootCache);
+        if (aProfile.empty() || !isFolder(aProfile / "Cache"))
+            return false;
+        for (int i = 0; i < 100; ++i)
+        {
+            const fs::path aOld = aProfile / (aSetAsidePrefix + std::to_string(i));
+            if (fs::exists(fs::symlink_status(aOld)))
+                continue;
+            fs::rename(aProfile / "Cache", aOld);
+            return true;
+        }
+    }
+    catch (const std::exception& e)
+    {
+        SAL_WARN("officelabs.cef", "Old browser cache kept: " << e.what());
+    }
+    return false;
+}
+
+void removeSetAsideBrowserCaches(const std::string& rRootCache) noexcept
+{
+    try
+    {
+        const fs::path aProfile = browserProfile(rRootCache);
+        if (aProfile.empty())
+            return;
+        const fs::path aPrefix(aSetAsidePrefix);
+        std::vector<fs::path> aFolders;
+        for (const fs::directory_entry& rEntry : fs::directory_iterator(aProfile))
+        {
+            if (rEntry.path().filename().native().starts_with(aPrefix.native())
+                && isFolder(rEntry.path()))
+                aFolders.push_back(rEntry.path());
+        }
+        for (const fs::path& rFolder : aFolders)
+        {
+            std::error_code aError;
+            fs::remove_all(rFolder, aError);
+            SAL_WARN_IF(aError, "officelabs.cef", "Old browser cache kept: " << aError.message());
+        }
+    }
+    catch (const std::exception& e)
+    {
+        SAL_WARN("officelabs.cef", "Old browser cache kept: " << e.what());
+    }
+}
+
+void clearBrowserCache(const std::string& rRootCache)
+{
+    setAsideBrowserCache(rRootCache);
+    try
+    {
+        std::thread([rRootCache] { removeSetAsideBrowserCaches(rRootCache); }).detach();
+    }
+    catch (const std::exception& e)
+    {
+        SAL_WARN("officelabs.cef", "Old browser cache kept: " << e.what());
+    }
 }
 
 } // namespace officelabs
