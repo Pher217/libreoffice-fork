@@ -106,6 +106,7 @@ InlineCompletionController::InlineCompletionController(
     , m_aFontProvider(std::move(aFontProvider))
     , m_aTimer("officelabs InlineCompletion")
     , m_aTrackTimer("officelabs InlineCompletion track")
+    , m_nWaitMs(MIN_WAIT_MS)
     , m_nGeneration(0)
     , m_bInFlight(false)
     , m_bRequestPending(false)
@@ -143,8 +144,7 @@ InlineCompletionController::InlineCompletionController(
     // through the ghost instead of dismissing it: the common case while
     // typing is no longer "dismiss and re-fetch", so the extra fires this
     // allows are mostly suppressed by the in-flight guard rather than
-    // becoming requests.
-    m_aTimer.SetTimeout(150); // ms
+    // becoming requests. startWait() uses a longer one on a slow computer.
     m_aTimer.SetInvokeHandler(LINK(this, InlineCompletionController, TimerHdl));
 
     m_aTrackTimer.SetTimeout(100); // ms
@@ -354,7 +354,7 @@ sal_Bool SAL_CALL InlineCompletionController::keyReleased(const css::awt::KeyEve
     if (m_pGhost && m_pGhost->isShowing())
         return false;
 
-    m_aTimer.Start();
+    startWait();
     return false;
 }
 
@@ -450,7 +450,10 @@ void InlineCompletionController::requestNow()
     std::thread([pShared = m_pShared, aFetcher = m_aFetcher, sBody, nGen]() {
         // Only value data and the shared owner slot cross threads; the owner is
         // looked up again on the VCL thread, where dispose() nulls it.
+        const auto aStart = std::chrono::steady_clock::now();
         FetchResult aResult = aFetcher(sBody);
+        aResult.nMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - aStart).count();
         auto* pFn = new std::function<void()>([pShared, nGen, aResult = std::move(aResult)]() {
             if (pShared->pOwner)
                 pShared->pOwner->onResult(nGen, aResult);
@@ -487,7 +490,7 @@ void InlineCompletionController::onResult(sal_uInt64 nGeneration, const FetchRes
         if (m_bRequestPending)
         {
             m_bRequestPending = false;
-            m_aTimer.Start();
+            startWait();
         }
     }
 
@@ -520,13 +523,20 @@ void InlineCompletionController::onResult(sal_uInt64 nGeneration, const FetchRes
 
     m_nFailures = 0;
 
+    const OUString sSuggestion = sanitizeSuggestion(parseFirstSuggestion(rResult.aBody));
+
+    // Every answer measures this computer, also one that comes too late to be
+    // shown. A quick empty answer does not: the agent sends it while the model
+    // is still busy.
+    if (!sSuggestion.isEmpty() || rResult.nMs >= MAX_WAIT_MS)
+        m_nWaitMs = nextWaitMs(m_nWaitMs, rResult.nMs);
+
     if (nGeneration != m_nGeneration)
         return;
 
     if (!stillValid(m_aRequested, m_aDoc.getCursorContext()))
         return;
 
-    OUString sSuggestion = sanitizeSuggestion(parseFirstSuggestion(rResult.aBody));
     if (sSuggestion.isEmpty())
         return;
 
@@ -576,7 +586,7 @@ void InlineCompletionController::reanchorAfterTypeThrough(const OUString& rRemai
     if (rExpected.textBefore != aCurrent.textBefore || rExpected.textAfter != aCurrent.textAfter)
     {
         hideGhost();
-        m_aTimer.Start();
+        startWait();
         return;
     }
 
@@ -585,7 +595,7 @@ void InlineCompletionController::reanchorAfterTypeThrough(const OUString& rRemai
     if (rRemainder.isEmpty())
     {
         hideGhost();
-        m_aTimer.Start();
+        startWait();
         return;
     }
 
@@ -593,7 +603,7 @@ void InlineCompletionController::reanchorAfterTypeThrough(const OUString& rRemai
     if (!aRect)
     {
         hideGhost();
-        m_aTimer.Start();
+        startWait();
         return;
     }
 
@@ -606,12 +616,18 @@ void InlineCompletionController::reanchorAfterTypeThrough(const OUString& rRemai
     if (!m_pGhost->showAt(*aRect, rRemainder, m_aFontProvider()))
     {
         hideGhost();
-        m_aTimer.Start();
+        startWait();
         return;
     }
 
     m_aShownRect = aRect;
     m_aTrackTimer.Start();
+}
+
+void InlineCompletionController::startWait()
+{
+    m_aTimer.SetTimeout(m_nWaitMs);
+    m_aTimer.Start();
 }
 
 void InlineCompletionController::hideGhost()
@@ -721,7 +737,7 @@ IMPL_LINK_NOARG(InlineCompletionController, TrackTimerHdl, Timer*, void)
         {
             hideGhost();
             ++m_nGeneration;
-            m_aTimer.Start();
+            startWait();
         }
         else
         {

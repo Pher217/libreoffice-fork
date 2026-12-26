@@ -1624,7 +1624,60 @@ private:
         xController->dispose();
     }
 
+    /// The wait after a key once one reply with @p rBody took @p nMs.
+    sal_uInt64 waitAfterReply(int nMs, const std::string& rBody)
+    {
+        loadFromURL(u"private:factory/swriter"_ustr);
+        Reference<text::XTextDocument> xTextDoc(mxComponent, UNO_QUERY_THROW);
+        setTextAndGotoEnd(xTextDoc);
+
+        officelabs::InlineCompletionController::Fetcher aFetcher = [nMs, rBody](const OString&) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(nMs));
+            officelabs::InlineCompletionController::FetchResult aResult;
+            aResult.nStatus = 200;
+            aResult.aBody = rBody;
+            return aResult;
+        };
+        Reference<frame::XModel> xModel(mxComponent, UNO_QUERY_THROW);
+        vcl::Window* pEditWin = getEditWindow();
+        rtl::Reference<officelabs::InlineCompletionController> xController(
+            new officelabs::InlineCompletionController(
+                xModel->getCurrentController(), xModel, pEditWin, aFetcher,
+                makeCaretProvider(pEditWin), makeEnabledProvider()));
+        xController->start();
+        xController->requestNow();
+        drainUntilIdle(xController.get());
+        const sal_uInt64 nWait = xController->waitMs();
+        xController->dispose();
+        return nWait;
+    }
+
+    // GIVEN a new window WHEN a suggestion took 500 ms THEN the next wait is
+    // halfway between the shortest and the longest one.
+    void testSlowSuggestionLengthensTheWait()
+    {
+        CPPUNIT_ASSERT_EQUAL(sal_uInt64(275),
+                             waitAfterReply(500, R"({"suggestions":[{"text":" jumps"}]})"));
+    }
+
+    // GIVEN a new window WHEN the agent answers at once with nothing, as it
+    // does while the model is busy THEN the wait does not change.
+    void testQuickEmptyAnswerDoesNotChangeTheWait()
+    {
+        CPPUNIT_ASSERT_EQUAL(officelabs::MIN_WAIT_MS, waitAfterReply(0, R"({"suggestions":[]})"));
+    }
+
+    // GIVEN a new window WHEN the agent gives up after a long time with nothing
+    // THEN the next wait is longer.
+    void testSlowEmptyAnswerLengthensTheWait()
+    {
+        CPPUNIT_ASSERT_EQUAL(sal_uInt64(275), waitAfterReply(500, R"({"suggestions":[]})"));
+    }
+
     CPPUNIT_TEST_SUITE(InlineCompletionControllerTest);
+    CPPUNIT_TEST(testSlowSuggestionLengthensTheWait);
+    CPPUNIT_TEST(testQuickEmptyAnswerDoesNotChangeTheWait);
+    CPPUNIT_TEST(testSlowEmptyAnswerLengthensTheWait);
     CPPUNIT_TEST(testAcceptSuggestion);
     CPPUNIT_TEST(testTabAcceptsSuggestion);
     CPPUNIT_TEST(testTabDoesNotInsertAStaleSuggestion);

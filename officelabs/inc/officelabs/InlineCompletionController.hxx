@@ -52,6 +52,8 @@ public:
     {
         long nStatus = 0;
         std::string aBody;
+        /// Time from the request to the reply. Filled in by requestNow().
+        sal_uInt64 nMs = 0;
     };
 
     /// Performs the agent request. Injectable so tests need no agent.
@@ -98,6 +100,8 @@ public:
     const OUString& ghostText() const { return m_sSuggestion; }
     OUString pendingSuggestion() const { return m_pGhost && m_pGhost->isShowing() ? m_sSuggestion : OUString(); }
     bool isInFlight() const { return m_bInFlight; }
+    /// The current wait after a key.
+    sal_uInt64 waitMs() const { return m_nWaitMs; }
     /// Shorten the hung-fetcher watchdog so a test does not have to wait out
     /// the real deadline. Test-only; production never changes it.
     void setInFlightTimeoutMsForTest(sal_uInt64 nMs) { m_nInFlightTimeoutMs = nMs; }
@@ -120,6 +124,8 @@ private:
     /// the watchdog abandoning a hung slot -- never for a late reply from an
     /// already-abandoned request (project#234).
     void noteFailure();
+    /// (Re)starts the wait after a key.
+    void startWait();
     void hideGhost();
     bool isComposing() const;
     bool isEnabled() const;
@@ -148,6 +154,8 @@ private:
     FontProvider m_aFontProvider;
     Timer m_aTimer;
     Timer m_aTrackTimer;
+    // Follows the time the suggestions of this window took; never stored.
+    sal_uInt64 m_nWaitMs;
 
     std::atomic<sal_uInt64> m_nGeneration;
     // Written and read only on the VCL thread (requestNow, onResult); the
