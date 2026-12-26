@@ -26,6 +26,9 @@ using officelabs::authEpoch;
 using officelabs::buildCompletionRequest;
 using officelabs::bumpAuthEpoch;
 using officelabs::isEligible;
+using officelabs::MAX_WAIT_MS;
+using officelabs::MIN_WAIT_MS;
+using officelabs::nextWaitMs;
 using officelabs::isInlineCompletionEnabledValue;
 using officelabs::isSignInRequiredResponse;
 using officelabs::parseFirstSuggestion;
@@ -323,7 +326,44 @@ public:
         CPPUNIT_ASSERT(isInlineCompletionEnabledValue("", true));
     }
 
+    // GIVEN the shortest wait WHEN a suggestion took 80 ms THEN the wait stays.
+    void testNextWaitMs_fastComputerKeepsShortestWait()
+    {
+        CPPUNIT_ASSERT_EQUAL(MIN_WAIT_MS, nextWaitMs(MIN_WAIT_MS, 80));
+    }
+
+    // GIVEN the shortest wait WHEN one suggestion took 2.5 s (the model was
+    // being loaded) THEN the wait only goes halfway to the longest one.
+    void testNextWaitMs_oneSlowAnswerCountsHalf()
+    {
+        CPPUNIT_ASSERT_EQUAL(sal_uInt64(275), nextWaitMs(MIN_WAIT_MS, 2500));
+    }
+
+    // GIVEN the shortest wait WHEN ten suggestions took 700 ms each THEN the
+    // wait has reached the longest one, give or take rounding, and not more.
+    void testNextWaitMs_slowComputerReachesLongestWait()
+    {
+        sal_uInt64 nWait = MIN_WAIT_MS;
+        for (int i = 0; i < 10; ++i)
+            nWait = nextWaitMs(nWait, 700);
+        CPPUNIT_ASSERT_EQUAL(MAX_WAIT_MS - 1, nWait);
+    }
+
+    // GIVEN the longest wait WHEN eight suggestions took 100 ms each THEN the
+    // wait is back at the shortest one.
+    void testNextWaitMs_recoversWhenAnswersAreFastAgain()
+    {
+        sal_uInt64 nWait = MAX_WAIT_MS;
+        for (int i = 0; i < 8; ++i)
+            nWait = nextWaitMs(nWait, 100);
+        CPPUNIT_ASSERT_EQUAL(MIN_WAIT_MS, nWait);
+    }
+
     CPPUNIT_TEST_SUITE(InlineCompletionEligibilityTest);
+    CPPUNIT_TEST(testNextWaitMs_fastComputerKeepsShortestWait);
+    CPPUNIT_TEST(testNextWaitMs_oneSlowAnswerCountsHalf);
+    CPPUNIT_TEST(testNextWaitMs_slowComputerReachesLongestWait);
+    CPPUNIT_TEST(testNextWaitMs_recoversWhenAnswersAreFastAgain);
     CPPUNIT_TEST(testIsEligible_selectionDisallowed);
     CPPUNIT_TEST(testIsEligible_readOnlyDisallowed);
     CPPUNIT_TEST(testIsEligible_nonWhitespaceAfterDisallowed);
