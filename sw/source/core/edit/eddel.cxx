@@ -33,6 +33,23 @@
 #include <strings.hrc>
 #include <vector>
 
+/// Outermost table for which the selection starts at its first cell and ends behind it.
+static SwTableNode* lcl_GetTableAtSelectionStart(const SwPaM& rPam)
+{
+    auto [pStart, pEnd] = rPam.StartEnd(); // SwPosition*
+    SwTableNode* pRet = nullptr;
+    SwTableNode* pTableNd = pStart->GetNode().FindTableNode();
+    while (pTableNd && pTableNd->EndOfSectionIndex() < pEnd->GetNodeIndex())
+    {
+        SwNodeIndex aFirst(*pTableNd);
+        if (pStart->GetContentIndex() != 0 || SwNodes::GoNext(&aFirst) != &pStart->GetNode())
+            break;
+        pRet = pTableNd;
+        pTableNd = pTableNd->StartOfSectionNode()->FindTableNode();
+    }
+    return pRet;
+}
+
 void SwEditShell::DeleteSel(SwPaM& rPam, bool const isArtificialSelection, bool goLeft,
                             bool* const pUndo)
 {
@@ -116,6 +133,13 @@ void SwEditShell::DeleteSel(SwPaM& rPam, bool const isArtificialSelection, bool 
             // Selection starts at the first para of the first cell, but we
             // want to delete the table node before the first cell as well.
             pNewPam->Start()->Assign(*oSelectAll->first);
+            pPam = &*pNewPam;
+        }
+        else if (SwTableNode* pTableNd = lcl_GetTableAtSelectionStart(rPam))
+        {
+            // The same for a selected tracked change that starts with a table.
+            pNewPam.emplace(*rPam.GetMark(), *rPam.GetPoint());
+            pNewPam->Start()->Assign(*pTableNd);
             pPam = &*pNewPam;
         }
         // delete everything

@@ -2602,7 +2602,30 @@ const SwRangeRedline* SwCursorShell::SelNextRedline()
         pFnd = GetDoc()->getIDocumentRedlineAccess().SelNextRedline( *m_pCurrentCursor );
     }
 
-    if( pFnd && !m_pCurrentCursor->IsInProtectTable() && !m_pCurrentCursor->IsSelOvr() )
+    // A change can start with a table and end behind it. IsSelOvr() does not allow that selection, and
+    // would only move back the point, so something else than the change would be selected. Start in
+    // front of the table, like SelPrevRedline(), or in its first cell, if there is no text in front.
+    bool bFromFirstCell = false;
+    if( pFnd && !m_pCurrentCursor->GetPoint()->GetNode().FindTableNode() )
+    {
+        SwPosition& rMark = *m_pCurrentCursor->GetMark();
+        const SwTableNode* pTableNd = rMark.GetNode().FindTableNode();
+        if( pTableNd && pFnd->Start()->GetNode() <= *pTableNd )
+        {
+            rMark = *pFnd->Start();
+            if( !rMark.GetNode().IsContentNode() )
+            {
+                SwNode* pPrev = rMark.GetNodes()[ rMark.GetNodeIndex() - 1 ];
+                if( SwContentNode* pCNd = pPrev->GetContentNode() )
+                    rMark.Assign( *pCNd, pCNd->Len() );
+                else
+                    bFromFirstCell = SwNodes::GoNext( &rMark ) != nullptr;
+            }
+        }
+    }
+
+    if( pFnd && !m_pCurrentCursor->IsInProtectTable()
+        && ( bFromFirstCell || !m_pCurrentCursor->IsSelOvr() ) )
         UpdateCursor( SwCursorShell::SCROLLWIN|SwCursorShell::CHKRANGE|SwCursorShell::READONLY);
     else
         pFnd = nullptr;
