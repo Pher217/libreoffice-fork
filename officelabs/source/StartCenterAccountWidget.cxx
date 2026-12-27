@@ -16,6 +16,7 @@
 
 #include <officelabs/AgentHttp.hxx>
 #include <officelabs/AgentIdentity.hxx>
+#include <officelabs/BundledAgent.hxx>
 #include <officelabs/StartCenterAccount.hxx>
 #include <officelabs/WebViewMessageHandler.hxx>
 
@@ -141,6 +142,9 @@ StartCenterAccountWidget::StartCenterAccountWidget(weld::Container& rParent)
     m_xContainer->set_size_request(-1, m_xContainer->get_preferred_size().Height());
 
     apply(mapAuthStatus(0, std::string()));
+    // The Start Center opens before any sidebar, which is what otherwise starts
+    // the agent: without this the entry stays unreachable until a document opens.
+    BundledAgent::ensureStarted();
     refresh();
 }
 
