@@ -836,6 +836,13 @@ namespace
                         }
                     else
                     {
+                        if (!pCEndNd)
+                        {   // the redline ends before this node, but DeleteRange() deletes whole
+                            // nodes including the last one, with the point at the first one
+                            aPam.End()->Adjust(SwNodeOffset(-1));
+                            if (aPam.GetPoint() == aPam.End())
+                                aPam.Exchange();
+                        }
                         rDoc.getIDocumentContentOperations().DeleteRange(aPam);
                     }
                     rDoc.getIDocumentRedlineAccess().SetRedlineFlags_intern( eOld );
