@@ -22,6 +22,8 @@
  *                      browser (device-grant sign-in, core#117).
  *   authStateChanged - The sidebar's signed-in state changed; resumes inline
  *                      completion paused by a sign_in_required reply (core#169).
+ *   clearBrowserStorage - Empty what all pages have stored and rewrite the files;
+ *                      answers when that is done (BrowserStorage.hxx).
  *
  * THREADING: m_pPanel is std::atomic because it's read on the CEF IO
  *            thread (OnQuery) and written on the VCL thread (setPanel).
