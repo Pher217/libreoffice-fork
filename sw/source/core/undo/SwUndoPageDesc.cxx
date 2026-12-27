@@ -235,6 +235,21 @@ void SwUndoPageDesc::UndoImpl(::sw::UndoRedoContext &)
     if( m_bExchange )
         ExchangeContentNodes( m_aNew.m_PageDesc, m_aOld.m_PageDesc );
     m_rDoc.ChgPageDesc(m_aOld.GetName(), SwPageDesc(m_aOld));
+    if (m_rDoc.GetUndoManager().IsUndoingHeaderFooter())
+    {
+        // ChgPageDesc() disabled the Redo, so this action is done for good. Let go of the headers and
+        // footers now, because older actions of the same list, which are undone next, expect a nodes
+        // array without the nodes that only this action still keeps alive.
+        for (SwPageDesc* pDesc : { &m_aOld.m_PageDesc, &m_aNew.m_PageDesc })
+        {
+            for (SwFrameFormat* pFormat : { &pDesc->GetMaster(), &pDesc->GetLeft(),
+                                            &pDesc->GetFirstMaster(), &pDesc->GetFirstLeft() })
+            {
+                pFormat->ResetFormatAttr(RES_HEADER);
+                pFormat->ResetFormatAttr(RES_FOOTER);
+            }
+        }
+    }
     ExitHeaderFooterEdit();
 }
 

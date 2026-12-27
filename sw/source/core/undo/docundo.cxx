@@ -23,6 +23,7 @@
 
 #include <doc.hxx>
 #include <docsh.hxx>
+#include <algorithm>
 #include <utility>
 #include <view.hxx>
 #include <drawdoc.hxx>
@@ -550,6 +551,26 @@ bool UndoManager::GetFirstRedoInfo(OUString *const o_pStr,
     }
 
     return true;
+}
+
+static bool lcl_ContainsHeaderFooter(const SfxUndoAction* pAction)
+{
+    auto pListAction = dynamic_cast<const SfxListUndoAction*>(pAction);
+    if (!pListAction)
+        return false;
+    const SwUndoId nId = static_cast<SwUndoId>(pListAction->GetId());
+    if (nId == SwUndoId::HEADER_FOOTER || nId == SwUndoId::INSERT_PAGE_NUMBER)
+        return true;
+    return std::any_of(pListAction->maUndoActions.begin(), pListAction->maUndoActions.end(),
+                       [](const MarkedUndoAction& rAction)
+                       { return lcl_ContainsHeaderFooter(rAction.pAction.get()); });
+}
+
+bool UndoManager::IsUndoingHeaderFooter() const
+{
+    // the action that is currently undone is already the first one to redo
+    return SdrUndoManager::GetRedoActionCount()
+           && lcl_ContainsHeaderFooter(SdrUndoManager::GetRedoAction());
 }
 
 SwUndoComments_t UndoManager::GetRedoComments() const

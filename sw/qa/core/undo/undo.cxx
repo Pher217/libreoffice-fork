@@ -9,7 +9,10 @@
 
 #include <swmodeltestbase.hxx>
 
+#include <com/sun/star/document/XUndoManagerSupplier.hpp>
+
 #include <comphelper/sequenceashashmap.hxx>
+#include <editeng/lrspitem.hxx>
 
 #include <unotxdoc.hxx>
 #include <docsh.hxx>
@@ -21,6 +24,7 @@
 #include <fmtpdsc.hxx>
 #include <pagefrm.hxx>
 #include <rootfrm.hxx>
+#include <ndarr.hxx>
 
 /// Covers sw/source/core/undo/ fixes.
 class SwCoreUndoTest : public SwModelTestBase
@@ -337,6 +341,136 @@ CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testPageDescCreate)
 
     CPPUNIT_ASSERT_EQUAL(lcl_getLastPagePageDesc(*pDoc),
                          const_cast<const SwPageDesc*>(pNewPageDesc2));
+}
+
+CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testFooterInsideUndoContext)
+{
+    // GIVEN a document, where a footer was switched on inside an open undo context:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"First"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->Insert(u"Second"_ustr);
+    SwNodes& rNodes = getSwDoc()->GetNodes();
+    const SwNodeOffset nNodes = rNodes.Count();
+    uno::Reference<document::XUndoManagerSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+    uno::Reference<document::XUndoManager> xUndoManager = xSupplier->getUndoManager();
+    xUndoManager->enterUndoContext(u"step"_ustr);
+    pWrtShell->DelLeft();
+    dispatchCommand(
+        mxComponent,
+        u".uno:InsertPageFooter?PageStyle:string=Default%20Page%20Style&On:bool=true"_ustr, {});
+    xUndoManager->leaveUndoContext();
+    uno::Reference<beans::XPropertySet> xPageStyle(
+        getStyles(u"PageStyles"_ustr)->getByName(u"Standard"_ustr), uno::UNO_QUERY);
+    CPPUNIT_ASSERT(getProperty<bool>(xPageStyle, u"FooterIsOn"_ustr));
+    CPPUNIT_ASSERT(nNodes < rNodes.Count());
+
+    // WHEN the step is undone:
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+
+    // THEN the footer is gone, together with its nodes:
+    CPPUNIT_ASSERT(!getProperty<bool>(xPageStyle, u"FooterIsOn"_ustr));
+    // Without the accompanying fix in place, the nodes of the footer stayed in the document, and
+    // the undo of the deletion before crashed, because its node index was wrong.
+    CPPUNIT_ASSERT_EQUAL(nNodes, rNodes.Count());
+    CPPUNIT_ASSERT_EQUAL(u"Second"_ustr, getParagraph(2)->getString());
+
+    // AND the older actions can be undone as well:
+    while (xUndoManager->isUndoPossible())
+        xUndoManager->undo();
+    CPPUNIT_ASSERT_EQUAL(1, getParagraphs());
+    CPPUNIT_ASSERT_EQUAL(u""_ustr, getParagraph(1)->getString());
+}
+
+CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testHeaderAndFooterInsideUndoContext)
+{
+    // GIVEN a document, where a footer and a header were switched on inside an open undo context:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"First"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->Insert(u"Second"_ustr);
+    SwNodes& rNodes = getSwDoc()->GetNodes();
+    const SwNodeOffset nNodes = rNodes.Count();
+    uno::Reference<document::XUndoManagerSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+    uno::Reference<document::XUndoManager> xUndoManager = xSupplier->getUndoManager();
+    xUndoManager->enterUndoContext(u"step"_ustr);
+    pWrtShell->DelLeft();
+    dispatchCommand(
+        mxComponent,
+        u".uno:InsertPageFooter?PageStyle:string=Default%20Page%20Style&On:bool=true"_ustr, {});
+    dispatchCommand(
+        mxComponent,
+        u".uno:InsertPageHeader?PageStyle:string=Default%20Page%20Style&On:bool=true"_ustr, {});
+    xUndoManager->leaveUndoContext();
+
+    // WHEN the step is undone:
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+
+    // THEN both are gone, together with their nodes:
+    uno::Reference<beans::XPropertySet> xPageStyle(
+        getStyles(u"PageStyles"_ustr)->getByName(u"Standard"_ustr), uno::UNO_QUERY);
+    CPPUNIT_ASSERT(!getProperty<bool>(xPageStyle, u"HeaderIsOn"_ustr));
+    CPPUNIT_ASSERT(!getProperty<bool>(xPageStyle, u"FooterIsOn"_ustr));
+    CPPUNIT_ASSERT_EQUAL(nNodes, rNodes.Count());
+    CPPUNIT_ASSERT_EQUAL(u"Second"_ustr, getParagraph(2)->getString());
+}
+
+CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testPageStyleChangesInsideUndoContext)
+{
+    // GIVEN a document with a header, and an undo context with a change of the page margin before
+    // and after a footer was switched on:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"Body"_ustr);
+    dispatchCommand(
+        mxComponent,
+        u".uno:InsertPageHeader?PageStyle:string=Default%20Page%20Style&On:bool=true"_ustr, {});
+    pWrtShell->Insert(u"Header"_ustr);
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    SwNodes& rNodes = getSwDoc()->GetNodes();
+    const SwNodeOffset nNodes = rNodes.Count();
+    uno::Reference<beans::XPropertySet> xPageStyle(
+        getStyles(u"PageStyles"_ustr)->getByName(u"Standard"_ustr), uno::UNO_QUERY);
+    const sal_Int32 nMargin = getProperty<sal_Int32>(xPageStyle, u"LeftMargin"_ustr);
+    auto aSetLeftMargin = [pWrtShell](tools::Long nTwips) {
+        SwPageDesc aDesc(pWrtShell->GetPageDesc(0));
+        SvxLRSpaceItem aSpace(RES_LR_SPACE);
+        aSpace.SetLeft(SvxIndentValue::twips(nTwips));
+        aDesc.GetMaster().SetFormatAttr(aSpace);
+        pWrtShell->ChgPageDesc(0, aDesc);
+    };
+    uno::Reference<document::XUndoManagerSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+    uno::Reference<document::XUndoManager> xUndoManager = xSupplier->getUndoManager();
+    xUndoManager->enterUndoContext(u"step"_ustr);
+    pWrtShell->EndPara();
+    pWrtShell->DelLeft();
+    aSetLeftMargin(1000);
+    dispatchCommand(
+        mxComponent,
+        u".uno:InsertPageFooter?PageStyle:string=Default%20Page%20Style&On:bool=true"_ustr, {});
+    aSetLeftMargin(2000);
+    xUndoManager->leaveUndoContext();
+
+    // WHEN the step is undone:
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+
+    // THEN the footer is gone, together with its nodes, and the header is still there:
+    CPPUNIT_ASSERT(!getProperty<bool>(xPageStyle, u"FooterIsOn"_ustr));
+    CPPUNIT_ASSERT_EQUAL(nNodes, rNodes.Count());
+    CPPUNIT_ASSERT_EQUAL(nMargin, getProperty<sal_Int32>(xPageStyle, u"LeftMargin"_ustr));
+    CPPUNIT_ASSERT(getProperty<bool>(xPageStyle, u"HeaderIsOn"_ustr));
+    CPPUNIT_ASSERT_EQUAL(
+        u"Header"_ustr,
+        getProperty<uno::Reference<text::XText>>(xPageStyle, u"HeaderText"_ustr)->getString());
+    CPPUNIT_ASSERT_EQUAL(u"Body"_ustr, getParagraph(1)->getString());
+
+    // AND the older actions can be undone as well:
+    while (xUndoManager->isUndoPossible())
+        xUndoManager->undo();
+    CPPUNIT_ASSERT(!getProperty<bool>(xPageStyle, u"HeaderIsOn"_ustr));
+    CPPUNIT_ASSERT_EQUAL(u""_ustr, getParagraph(1)->getString());
 }
 
 CPPUNIT_PLUGIN_IMPLEMENT();

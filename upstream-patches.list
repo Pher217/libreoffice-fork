@@ -184,3 +184,9 @@ sd/qa/unit/uiimpress.cxx
 # unodraw.cxx also has the test of the paragraph reuse repair in editeng.
 svx/source/svdraw/svdmodel.cxx
 svx/qa/unit/unodraw.cxx
+# Writer: Undo of a header or footer that was switched on inside an undo context.
+sw/source/core/doc/docdesc.cxx
+sw/source/core/inc/UndoManager.hxx
+sw/source/core/undo/SwUndoPageDesc.cxx
+sw/source/core/undo/docundo.cxx
+sw/qa/core/undo/undo.cxx
