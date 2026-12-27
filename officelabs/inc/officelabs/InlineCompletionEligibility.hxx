@@ -81,6 +81,17 @@ OFFICELABS_DLLPUBLIC OString buildCompletionRequest(const CursorContext& rContex
 /// missing text field.
 OFFICELABS_DLLPUBLIC OUString parseFirstSuggestion(const std::string& rBody);
 
+/// How long to wait after a key before asking for a suggestion.
+inline constexpr sal_uInt64 MIN_WAIT_MS = 150;
+inline constexpr sal_uInt64 MAX_WAIT_MS = 400;
+
+/// The next wait after a suggestion that took @p nReplyMs: halfway from the
+/// current wait to the time the suggestion took, between MIN_WAIT_MS and
+/// MAX_WAIT_MS. A slow computer then asks only when the user pauses, instead
+/// of keeping its processor busy with answers the next key makes useless; one
+/// slow answer (a model being loaded) wears off within a few suggestions.
+OFFICELABS_DLLPUBLIC sal_uInt64 nextWaitMs(sal_uInt64 nWaitMs, sal_uInt64 nReplyMs);
+
 /// True iff the agent answered the completion request with HTTP 401 and a body
 /// whose detail.code is "sign_in_required" (the signed-out reply). A plain 401,
 /// any other status, or a malformed body is false.

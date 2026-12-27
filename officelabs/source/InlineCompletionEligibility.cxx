@@ -8,6 +8,7 @@
 #include <rtl/character.hxx>
 #include <rtl/strbuf.hxx>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstdio>
@@ -149,6 +150,11 @@ OUString parseFirstSuggestion(const std::string& rBody)
     if (aText.empty())
         return OUString();
     return OUString::fromUtf8(std::string_view(aText.data(), aText.size()));
+}
+
+sal_uInt64 nextWaitMs(sal_uInt64 nWaitMs, sal_uInt64 nReplyMs)
+{
+    return (nWaitMs + std::clamp(nReplyMs, MIN_WAIT_MS, MAX_WAIT_MS)) / 2;
 }
 
 bool isSignInRequiredResponse(long nStatus, const std::string& rBody)
