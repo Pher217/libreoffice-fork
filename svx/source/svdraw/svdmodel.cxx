@@ -29,6 +29,7 @@
 #include <unotools/pathoptions.hxx>
 #include <svl/whiter.hxx>
 #include <svl/asiancfg.hxx>
+#include <svl/SfxBroadcaster.hxx>
 #include <svx/compatflags.hxx>
 #include <svx/xbtmpit.hxx>
 #include <svx/xlndsit.hxx>
@@ -71,6 +72,7 @@
 #include <vcl/settings.hxx>
 #include <vcl/svapp.hxx>
 #include <memory>
+#include <vector>
 #include <libxml/xmlwriter.h>
 #include <sfx2/viewsh.hxx>
 #include <o3tl/enumarray.hxx>
@@ -603,6 +605,20 @@ void SdrModel::ClearModel(bool bCalledFromDestructor)
             uno::Reference<lang::XComponent> xComp(xShape, uno::UNO_QUERY);
             if (xComp)
                 xComp->dispose();
+            else if (const SfxBroadcaster* pBroadcaster = pSdrObj->GetBroadcaster())
+            {
+                // The weak reference no longer finds an SvxShape whose last reference was just
+                // released on another thread, but its destructor may still wait for the SolarMutex,
+                // and until then it keeps the SdrObject alive.
+                std::vector<SvxShape*> aDyingShapes;
+                pBroadcaster->ForAllListeners([&aDyingShapes](SfxListener* pListener) {
+                    if (auto pShape = dynamic_cast<SvxShape*>(pListener))
+                        aDyingShapes.push_back(pShape);
+                    return false;
+                });
+                for (SvxShape* pShape : aDyingShapes)
+                    pShape->InvalidateSdrObject();
+            }
         }
     }
     sal_Int32 i;

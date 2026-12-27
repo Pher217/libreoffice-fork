@@ -180,3 +180,7 @@ desktop/source/app/appinit.cxx
 # Impress: a deleted placeholder kept calling its slide, which could be destroyed first.
 sd/source/core/sdpage.cxx
 sd/qa/unit/uiimpress.cxx
+# All: shapes released on another thread during close kept drawing objects without a model.
+# unodraw.cxx also has the test of the paragraph reuse repair in editeng.
+svx/source/svdraw/svdmodel.cxx
+svx/qa/unit/unodraw.cxx
