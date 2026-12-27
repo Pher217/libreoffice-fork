@@ -190,3 +190,6 @@ sw/source/core/inc/UndoManager.hxx
 sw/source/core/undo/SwUndoPageDesc.cxx
 sw/source/core/undo/docundo.cxx
 sw/qa/core/undo/undo.cxx
+# Writer: reject a tracked section at the end of the document.
+sw/source/core/doc/DocumentRedlineManager.cxx
+sw/qa/core/doc/DocumentRedlineManager.cxx

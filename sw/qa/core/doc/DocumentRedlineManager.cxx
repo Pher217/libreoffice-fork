@@ -9,11 +9,17 @@
 
 #include <swmodeltestbase.hxx>
 
+#include <com/sun/star/frame/XModel.hpp>
+#include <com/sun/star/text/XTextDocument.hpp>
+#include <com/sun/star/text/XTextSectionsSupplier.hpp>
+#include <com/sun/star/text/XTextViewCursorSupplier.hpp>
+
 #include <editeng/wghtitem.hxx>
 #include <comphelper/scopeguard.hxx>
 #include <comphelper/propertyvalue.hxx>
 
 #include <IDocumentRedlineAccess.hxx>
+#include <IDocumentUndoRedo.hxx>
 #include <docsh.hxx>
 #include <redline.hxx>
 #include <view.hxx>
@@ -22,6 +28,7 @@
 #include <strings.hrc>
 #include <fchrfmt.hxx>
 #include <ndtxt.hxx>
+#include <itabenum.hxx>
 
 namespace
 {
@@ -436,6 +443,105 @@ CPPUNIT_TEST_FIXTURE(Test, testFormatThenDel)
         CPPUNIT_ASSERT_EQUAL(RedlineType::Format, rRedlineData.GetType());
         CPPUNIT_ASSERT(!rRedlineData.Next());
     }
+}
+
+CPPUNIT_TEST_FIXTURE(Test, testRejectInsertedSectionAtDocEnd)
+{
+    // GIVEN a document that ends with a section, which was inserted while recording changes:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"First"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->Insert(u"Last"_ustr);
+    SwDoc* pDoc = getSwDocShell()->GetDoc();
+    const SwNodeOffset nNodes = pDoc->GetNodes().Count();
+    dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+    uno::Reference<lang::XMultiServiceFactory> xFactory(mxComponent, uno::UNO_QUERY);
+    uno::Reference<text::XTextContent> xSection(
+        xFactory->createInstance(u"com.sun.star.text.TextSection"_ustr), uno::UNO_QUERY);
+    uno::Reference<text::XTextDocument> xTextDocument(mxComponent, uno::UNO_QUERY);
+    uno::Reference<text::XText> xText = xTextDocument->getText();
+    xText->insertTextContent(xText->createTextCursorByRange(xText->getEnd()), xSection,
+                             /*bAbsorb=*/false);
+    uno::Reference<text::XTextSectionsSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+    uno::Reference<container::XIndexAccess> xSections(xSupplier->getTextSections(), uno::UNO_QUERY);
+    SwRedlineTable& rRedlines = pDoc->getIDocumentRedlineAccess().GetRedlineTable();
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), rRedlines.size());
+    CPPUNIT_ASSERT(rRedlines[0]->Start()->GetNode().IsSectionNode());
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), xSections->getCount());
+    // The cursor is inside the section:
+    pWrtShell->SttEndDoc(/*bStt=*/false);
+
+    // WHEN all changes are rejected:
+    // Without the accompanying fix in place, this test would have crashed here.
+    dispatchCommand(mxComponent, u".uno:RejectAllTrackedChanges"_ustr, {});
+
+    // THEN the section is gone, and the text before it is unchanged:
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), rRedlines.size());
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), xSections->getCount());
+    CPPUNIT_ASSERT_EQUAL(nNodes, pDoc->GetNodes().Count());
+    CPPUNIT_ASSERT_EQUAL(2, getParagraphs());
+    CPPUNIT_ASSERT_EQUAL(u"First"_ustr, getParagraph(1)->getString());
+    CPPUNIT_ASSERT_EQUAL(u"Last"_ustr, getParagraph(2)->getString());
+    CPPUNIT_ASSERT(pWrtShell->GetCursor()->GetPointNode().IsContentNode());
+
+    // AND that can be undone and redone:
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), xSections->getCount());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), rRedlines.size());
+    dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), xSections->getCount());
+    CPPUNIT_ASSERT_EQUAL(nNodes, pDoc->GetNodes().Count());
+}
+
+CPPUNIT_TEST_FIXTURE(Test, testRejectInsertedSectionAtCellEnd)
+{
+    // GIVEN a table cell that ends with a section, which was inserted while recording changes:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/1,
+                           /*nCols=*/1);
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->Insert(u"Cell"_ustr);
+    SwDoc* pDoc = getSwDocShell()->GetDoc();
+    const SwNodeOffset nNodes = pDoc->GetNodes().Count();
+    dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+    uno::Reference<lang::XMultiServiceFactory> xFactory(mxComponent, uno::UNO_QUERY);
+    uno::Reference<text::XTextContent> xSection(
+        xFactory->createInstance(u"com.sun.star.text.TextSection"_ustr), uno::UNO_QUERY);
+    uno::Reference<frame::XModel> xModel(mxComponent, uno::UNO_QUERY);
+    uno::Reference<text::XTextViewCursorSupplier> xController(xModel->getCurrentController(),
+                                                              uno::UNO_QUERY);
+    uno::Reference<text::XTextViewCursor> xCursor = xController->getViewCursor();
+    uno::Reference<text::XText> xCell = xCursor->getText();
+    xCell->insertTextContent(xCursor->getEnd(), xSection, /*bAbsorb=*/false);
+    uno::Reference<text::XTextSectionsSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+    uno::Reference<container::XIndexAccess> xSections(xSupplier->getTextSections(), uno::UNO_QUERY);
+    SwRedlineTable& rRedlines = pDoc->getIDocumentRedlineAccess().GetRedlineTable();
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), rRedlines.size());
+    CPPUNIT_ASSERT(rRedlines[0]->Start()->GetNode().IsSectionNode());
+    CPPUNIT_ASSERT(rRedlines[0]->End()->GetNode().IsEndNode());
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), xSections->getCount());
+
+    // WHEN all changes are rejected, THEN the section is gone, and the cell is unchanged:
+    dispatchCommand(mxComponent, u".uno:RejectAllTrackedChanges"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), xSections->getCount());
+    CPPUNIT_ASSERT_EQUAL(nNodes, pDoc->GetNodes().Count());
+    CPPUNIT_ASSERT_EQUAL(u"Cell"_ustr, xCell->getString());
+
+    // WHEN that is undone, and the changes are rejected again without recording an undo action:
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), xSections->getCount());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), rRedlines.size());
+    {
+        sw::UndoGuard const undoGuard(pDoc->GetIDocumentUndoRedo());
+        dispatchCommand(mxComponent, u".uno:RejectAllTrackedChanges"_ustr, {});
+    }
+
+    // THEN the section is gone, and the cell still has its end node:
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), xSections->getCount());
+    CPPUNIT_ASSERT_EQUAL(nNodes, pDoc->GetNodes().Count());
+    CPPUNIT_ASSERT_EQUAL(u"Cell"_ustr, xCell->getString());
 }
 }
 
