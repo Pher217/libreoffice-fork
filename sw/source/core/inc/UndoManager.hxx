@@ -107,6 +107,9 @@ public:
      */
     bool IsViewUndoActionIndependent(const SwView* pView, sal_uInt16& rOffset) const;
 
+    /// While an action is undone: does it switch a header/footer on/off, on any nesting level?
+    bool IsUndoingHeaderFooter() const;
+
 private:
     virtual void EmptyActionsChanged() override;
 
