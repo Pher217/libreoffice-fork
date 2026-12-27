@@ -9,6 +9,7 @@
 
 #include <cppunit/TestAssert.h>
 
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -32,7 +33,9 @@
 #include <test/unoapi_test.hxx>
 #include <rtl/ustrbuf.hxx>
 #include <unotools/tempfile.hxx>
+#include <unotools/weakref.hxx>
 #include <vcl/svapp.hxx>
+#include <svx/svdobj.hxx>
 #include <svx/unopage.hxx>
 #include <vcl/virdev.hxx>
 #include <svx/sdr/contact/displayinfo.hxx>
@@ -261,6 +264,42 @@ CPPUNIT_TEST_FIXTURE(UnodrawTest, testTextEnumerationConcurrentRelease)
     // Without the accompanying fix in place, this test would have crashed: an enumeration reused a
     // paragraph whose refcount had already reached zero, and kept it after it was freed.
     CPPUNIT_ASSERT(bAllCounted);
+}
+
+CPPUNIT_TEST_FIXTURE(UnodrawTest, testShapeReleasedDuringClose)
+{
+    // GIVEN a spreadsheet with a shape, whose last reference is just being released on another
+    // thread, where the destructor of the shape waits for the SolarMutex:
+    loadFromURL(u"private:factory/scalc"_ustr);
+    uno::Reference<lang::XMultiServiceFactory> xFactory(mxComponent, uno::UNO_QUERY);
+    uno::Reference<drawing::XShape> xShape(
+        xFactory->createInstance(u"com.sun.star.drawing.RectangleShape"_ustr), uno::UNO_QUERY);
+    uno::Reference<drawing::XDrawPagesSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+    uno::Reference<drawing::XShapes>(xSupplier->getDrawPages()->getByIndex(0),
+                                     uno::UNO_QUERY_THROW)
+        ->add(xShape);
+    unotools::WeakReference<SdrObject> xObject(SdrObject::getSdrObjectFromXShape(xShape));
+    CPPUNIT_ASSERT(xObject.get().is());
+    uno::WeakReference<drawing::XShape> xWeakShape(xShape);
+    std::thread aReleaser([&xShape] { xShape.clear(); });
+    do
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    while (xWeakShape.get().is());
+
+    // WHEN the document is closed meanwhile:
+    xSupplier.clear();
+    xFactory.clear();
+    mxComponent->dispose();
+    mxComponent.clear();
+
+    // THEN the shape does not keep its SdrObject alive beyond the document.
+    // Without the accompanying fix in place, this test would have crashed.
+    const bool bObjectAlive = xObject.get().is();
+    {
+        SolarMutexReleaser aRelease;
+        aReleaser.join();
+    }
+    CPPUNIT_ASSERT(!bObjectAlive);
 }
 
 CPPUNIT_TEST_FIXTURE(UnodrawTest, testPngExport)
