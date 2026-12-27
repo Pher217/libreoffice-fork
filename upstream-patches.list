@@ -174,3 +174,9 @@ sal/qa/osl/pipe/osl_Pipe.cxx
 ## --- App startup -----------------------------------------------------------------
 desktop/source/app/app.cxx
 desktop/source/app/appinit.cxx
+
+## --- Crash repairs ----------------------------------------------------------------
+# Upstream has the same code; drop a repair once upstream has its own.
+# Impress: a deleted placeholder kept calling its slide, which could be destroyed first.
+sd/source/core/sdpage.cxx
+sd/qa/unit/uiimpress.cxx
