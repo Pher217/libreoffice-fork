@@ -2287,6 +2287,67 @@ CPPUNIT_TEST_FIXTURE(SdUiImpressTest, testBulletOffOn)
     CPPUNIT_ASSERT_EQUAL(static_cast<sal_Int32>(300), nLeftMargin + nFirstLineOffset);
 }
 
+CPPUNIT_TEST_FIXTURE(SdUiImpressTest, testDeletePlaceholderThenSlide)
+{
+    // GIVEN a presentation with two slides, where the last placeholder of the first one is deleted:
+    createSdImpressDoc();
+    dispatchCommand(mxComponent, u".uno:DuplicatePage"_ustr, {});
+    dispatchCommand(mxComponent, u".uno:FirstPage"_ustr, {});
+    checkCurrentPageNumber(1);
+    auto pXImpressDocument = dynamic_cast<SdXImpressDocument*>(mxComponent.get());
+    sd::ViewShell* pViewShell = pXImpressDocument->GetDocShell()->GetViewShell();
+    SdPage* pPage = pViewShell->GetActualPage();
+    rtl::Reference<SdrObject> pPlaceholder = pPage->GetObj(pPage->GetObjCount() - 1);
+    CPPUNIT_ASSERT(pPlaceholder->GetUserCall() == pPage);
+    pViewShell->GetView()->MarkObj(pPlaceholder.get(), pViewShell->GetView()->GetSdrPageView());
+    dispatchCommand(mxComponent, u".uno:Delete"_ustr, {});
+    CPPUNIT_ASSERT(!pPlaceholder->IsInserted());
+    pPlaceholder.clear();
+
+    // WHEN its slide is deleted as well and the document is closed:
+    dispatchCommand(mxComponent, u".uno:DeletePage"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_uInt16(1),
+                         pXImpressDocument->GetDoc()->GetSdPageCount(PageKind::Standard));
+
+    // THEN the placeholder in the undo list does not call the slide, which is destroyed first.
+    // Without the accompanying fix in place, this test would have crashed.
+    mxComponent->dispose();
+    mxComponent.clear();
+}
+
+CPPUNIT_TEST_FIXTURE(SdUiImpressTest, testDeletePlaceholderUndoRedo)
+{
+    // GIVEN a slide with a placeholder that follows the layout of the slide:
+    createSdImpressDoc();
+    auto pXImpressDocument = dynamic_cast<SdXImpressDocument*>(mxComponent.get());
+    sd::ViewShell* pViewShell = pXImpressDocument->GetDocShell()->GetViewShell();
+    SdPage* pPage = pViewShell->GetActualPage();
+    rtl::Reference<SdrObject> pPlaceholder = pPage->GetObj(pPage->GetObjCount() - 1);
+    CPPUNIT_ASSERT(pPlaceholder->GetUserCall() == pPage);
+    pViewShell->GetView()->MarkObj(pPlaceholder.get(), pViewShell->GetView()->GetSdrPageView());
+
+    // WHEN it is deleted, THEN its link to the slide is gone:
+    dispatchCommand(mxComponent, u".uno:Delete"_ustr, {});
+    CPPUNIT_ASSERT(!pPlaceholder->GetUserCall());
+
+    // WHEN that is undone, THEN the link is back:
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT(pPlaceholder->GetUserCall() == pPage);
+
+    // WHEN it is redone, THEN the link is gone again:
+    dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+    CPPUNIT_ASSERT(!pPlaceholder->GetUserCall());
+
+    // WHEN the deletion is undone once more, THEN the placeholder still follows the slide layout:
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    const tools::Rectangle aRect(pPlaceholder->GetLogicRect());
+    tools::Rectangle aMoved(aRect);
+    aMoved.Move(500, 500);
+    pPlaceholder->NbcSetLogicRect(aMoved);
+    pPage->SetAutoLayout(pPage->GetAutoLayout());
+    CPPUNIT_ASSERT_EQUAL(aRect, pPlaceholder->GetLogicRect());
+}
+
 CPPUNIT_PLUGIN_IMPLEMENT();
 
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */

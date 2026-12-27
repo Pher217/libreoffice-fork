@@ -1834,6 +1834,11 @@ void SdPage::onRemoveObject( SdrObject* pObject )
         static_cast< SdDrawDocument& >(getSdrModelFromSdrPage()).RemoveObject(pObject);
 
         removeAnimations( pObject );
+
+        // disconnect the UserCall link, because an undo action may keep
+        // the object alive longer than this page
+        if( pObject->GetUserCall() == this )
+            pObject->SetUserCall( nullptr );
     }
 }
 
