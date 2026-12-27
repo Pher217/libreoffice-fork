@@ -19,6 +19,9 @@
 
 gb_SDKDIR := $(MACOSX_SDK_PATH)
 
+# Keeps configure of the external libraries off functions newer than our minimum macOS.
+export CONFIG_SITE := $(SRCDIR)/solenv/macos-config.site
+
 include $(GBUILDDIR)/platform/com_GCC_defs.mk
 
 # Darwin mktemp -t expects a prefix, not a pattern
