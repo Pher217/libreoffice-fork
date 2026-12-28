@@ -9,27 +9,51 @@
 
 #include "helper/qahelper.hxx"
 
+#include <colorscale.hxx>
+#include <conditio.hxx>
+#include <document.hxx>
+
 #include <com/sun/star/container/XIndexAccess.hpp>
+#include <com/sun/star/container/XNamed.hpp>
 #include <com/sun/star/document/XUndoManagerSupplier.hpp>
 #include <com/sun/star/drawing/XDrawPageSupplier.hpp>
 #include <com/sun/star/frame/XModel.hpp>
+#include <com/sun/star/frame/XModel2.hpp>
 #include <com/sun/star/frame/XStorable.hpp>
 #include <com/sun/star/sheet/ConditionEntryType.hpp>
+#include <com/sun/star/sheet/ColorScaleEntryType.hpp>
+#include <com/sun/star/sheet/ConditionOperator.hpp>
 #include <com/sun/star/sheet/DataBarEntryType.hpp>
+#include <com/sun/star/sheet/IconSetFormatEntry.hpp>
+#include <com/sun/star/sheet/ValidationType.hpp>
+#include <com/sun/star/sheet/XActivationBroadcaster.hpp>
+#include <com/sun/star/sheet/XColorScaleEntry.hpp>
 #include <com/sun/star/sheet/XConditionalFormats.hpp>
 #include <com/sun/star/sheet/XDataBarEntry.hpp>
+#include <com/sun/star/sheet/XIconSetEntry.hpp>
+#include <com/sun/star/sheet/XNamedRanges.hpp>
 #include <com/sun/star/sheet/XSheetAnnotationsSupplier.hpp>
 #include <com/sun/star/sheet/XSheetCellRangeContainer.hpp>
+#include <com/sun/star/sheet/XSheetCondition.hpp>
+#include <com/sun/star/sheet/XSheetConditionalEntries.hpp>
 #include <com/sun/star/sheet/XSpreadsheetDocument.hpp>
 #include <com/sun/star/sheet/XSpreadsheetView.hpp>
 #include <com/sun/star/sheet/XViewFreezable.hpp>
 #include <com/sun/star/sheet/XViewSplitable.hpp>
+#include <com/sun/star/sheet/XViewPane.hpp>
+#include <com/sun/star/table/XTableChartsSupplier.hpp>
 #include <com/sun/star/text/XTextRange.hpp>
+#include <com/sun/star/util/XCloseable.hpp>
 
 #include <comphelper/propertyvalue.hxx>
+#include <cppuhelper/implbase.hxx>
+#include <rtl/ref.hxx>
 #include <tools/stream.hxx>
+#include <vcl/svapp.hxx>
 
+#include <chrono>
 #include <functional>
+#include <future>
 
 using namespace css;
 
@@ -186,7 +210,8 @@ protected:
         assertSame(rWhat + ": undo of the user's step", aStart, saved());
     }
 
-    void addDataBars()
+    /// A conditional format of the cells A1:A5 on the second sheet, without rules yet.
+    uno::Reference<sheet::XConditionalFormat> addFormat()
     {
         uno::Reference<beans::XPropertySet> xSheet(sheet(1), uno::UNO_QUERY_THROW);
         uno::Reference<sheet::XConditionalFormats> xFormats(
@@ -197,7 +222,46 @@ protected:
             uno::UNO_QUERY_THROW);
         xRanges->addRangeAddress({ 1, 0, 0, 0, 4 }, false);
         xFormats->createByRange(xRanges.queryThrow<sheet::XSheetCellRanges>());
-        auto xFormat = xFormats->getConditionalFormats()[0];
+        return xFormats->getConditionalFormats()[0];
+    }
+
+    /// One of every kind: a condition, a colour scale, data bars, icons and a date. Over UNO some
+    /// of them can only be made without entries.
+    uno::Reference<sheet::XConditionalFormat> addEveryKind()
+    {
+        ScDocument& rDoc = *getScDoc();
+        const ScRange aRange(0, 0, 1, 0, 4, 1);
+        auto pFormat = std::make_unique<ScConditionalFormat>(0, rDoc);
+        pFormat->SetRange(ScRangeList(aRange));
+        pFormat->AddEntry(new ScCondFormatEntry(ScConditionMode::Equal, u"1"_ustr, u""_ustr, rDoc,
+                                                aRange.aStart, u"Good"_ustr));
+        auto pScale = new ScColorScaleFormat(rDoc);
+        pScale->AddEntry(new ScColorScaleEntry(0, COL_RED));
+        pScale->AddEntry(new ScColorScaleEntry(4, COL_GREEN));
+        pFormat->AddEntry(pScale);
+        auto pBars = new ScDataBarFormat(rDoc);
+        pBars->SetDataBarData(new ScDataBarFormatData);
+        pFormat->AddEntry(pBars);
+        auto pIcons = new ScIconSetFormat(rDoc);
+        auto pData = new ScIconSetFormatData(IconSet_3Arrows);
+        for (double fValue : { 0, 2, 3 })
+            pData->m_Entries.emplace_back(new ScColorScaleEntry(fValue, COL_RED));
+        pIcons->SetIconSetData(pData);
+        pFormat->AddEntry(pIcons);
+        auto pDate = new ScCondDateFormatEntry(rDoc);
+        pDate->SetDateType(condformat::TODAY);
+        pDate->SetStyleName(u"Good"_ustr);
+        pFormat->AddEntry(pDate);
+        rDoc.AddCondFormat(std::move(pFormat), 1);
+        uno::Reference<beans::XPropertySet> xSheet(sheet(1), uno::UNO_QUERY_THROW);
+        return uno::Reference<sheet::XConditionalFormats>(
+                   xSheet->getPropertyValue(u"ConditionalFormats"_ustr), uno::UNO_QUERY_THROW)
+            ->getConditionalFormats()[0];
+    }
+
+    void addDataBars()
+    {
+        auto xFormat = addFormat();
         xFormat->createEntry(sheet::ConditionEntryType::DATABAR, 0);
         uno::Reference<beans::XPropertySet> xBar(xFormat->getByIndex(0), uno::UNO_QUERY_THROW);
         xBar->setPropertyValue(u"Color"_ustr, uno::Any(sal_Int32(0x638EC6)));
@@ -307,6 +371,99 @@ CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testDeletedSheet)
     CPPUNIT_ASSERT_EQUAL(10.0, sheet(0)->getCellByPosition(1, 0)->getValue());
     undoManager()->redo();
     CPPUNIT_ASSERT(formula(0) != aFormulas[0]);
+}
+
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testFreezeShowsTheSame)
+{
+    // Given a window with frozen panes, when they are changed over UNO, then after Undo and after
+    // Redo every pane shows the same cells as before.
+    createWorkbook(false);
+    const uno::Reference<frame::XController> xWindow(view(), uno::UNO_QUERY_THROW);
+    auto xFreeze = xWindow.queryThrow<sheet::XViewFreezable>();
+    for (const auto & [ nFirst, nThen ] : { std::pair(0, 2), std::pair(2, 3), std::pair(3, 0) })
+    {
+        if (nFirst)
+            xFreeze->freezeAtPosition(nFirst, nFirst);
+        const auto aBefore = getPanes(xWindow);
+        call([&, nThen = nThen] {
+            if (nThen)
+                xFreeze->freezeAtPosition(nThen, 1);
+            else
+                xWindow.queryThrow<sheet::XViewSplitable>()->splitAtPosition(0, 0);
+        });
+        const auto aAfter = getPanes(xWindow);
+        CPPUNIT_ASSERT(aBefore != aAfter);
+        undoManager()->undo();
+        CPPUNIT_ASSERT(aBefore == getPanes(xWindow));
+        undoManager()->redo();
+        CPPUNIT_ASSERT(aAfter == getPanes(xWindow));
+    }
+}
+
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testFreezeWithTwoWindows)
+{
+    // Given two windows on one workbook, when the panes of the first are frozen over UNO, then
+    // Undo and Redo change this window, not the one in front with the panes of the user.
+    createWorkbook(false);
+    const uno::Reference<frame::XController> xFirst(view(), uno::UNO_QUERY_THROW);
+    dispatchCommand(mxComponent, u".uno:NewWindow"_ustr, {});
+    uno::Reference<frame::XController> xSecond;
+    auto xAll = mxComponent.queryThrow<frame::XModel2>()->getControllers();
+    while (xAll->hasMoreElements())
+    {
+        const uno::Reference<frame::XController> xOne(xAll->nextElement(), uno::UNO_QUERY_THROW);
+        if (xOne != xFirst)
+            xSecond = xOne;
+    }
+    CPPUNIT_ASSERT(xSecond.is());
+    xSecond.queryThrow<sheet::XViewFreezable>()->freezeAtPosition(3, 4);
+    const auto aFirst = getPanes(xFirst);
+    const auto aSecond = getPanes(xSecond);
+
+    call([&] { xFirst.queryThrow<sheet::XViewFreezable>()->freezeAtPosition(1, 2); });
+    const auto aFrozen = getPanes(xFirst);
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), undoManager()->getAllUndoActionTitles().getLength());
+
+    undoManager()->undo();
+    CPPUNIT_ASSERT_MESSAGE("undo: the user's window", aSecond == getPanes(xSecond));
+    CPPUNIT_ASSERT_MESSAGE("undo", aFirst == getPanes(xFirst));
+    undoManager()->redo();
+    CPPUNIT_ASSERT_MESSAGE("redo: the user's window", aSecond == getPanes(xSecond));
+    CPPUNIT_ASSERT_MESSAGE("redo", aFrozen == getPanes(xFirst));
+
+    // The window may be gone by the time of Undo.
+    xFirst->getFrame().queryThrow<util::XCloseable>()->close(false);
+    undoManager()->undo();
+    CPPUNIT_ASSERT_MESSAGE("closed: the user's window", aSecond == getPanes(xSecond));
+}
+
+class Activations : public cppu::WeakImplHelper<sheet::XActivationEventListener>
+{
+public:
+    int mnCount = 0;
+    virtual void SAL_CALL activeSpreadsheetChanged(const sheet::ActivationEvent&) override
+    {
+        ++mnCount;
+    }
+    virtual void SAL_CALL disposing(const lang::EventObject&) override {}
+};
+
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testEndOfCallKeepsSheetInFront)
+{
+    // Given panes that were frozen on a sheet behind, when the call ends, then the sheet in front
+    // is not left for a look at the other one: that would end what the user is typing.
+    createWorkbook(false);
+    undoManager()->enterUndoContext(u"AI Edits"_ustr);
+    record(true);
+    view()->setActiveSheet(sheet(1));
+    view().queryThrow<sheet::XViewFreezable>()->freezeAtPosition(1, 2);
+    view()->setActiveSheet(sheet(0));
+    rtl::Reference<Activations> xCount(new Activations);
+    view().queryThrow<sheet::XActivationBroadcaster>()->addActivationEventListener(xCount);
+    record(false);
+    CPPUNIT_ASSERT_EQUAL(0, xCount->mnCount);
+    undoManager()->leaveUndoContext();
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), undoManager()->getAllUndoActionTitles().getLength());
 }
 
 CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testNoChange)

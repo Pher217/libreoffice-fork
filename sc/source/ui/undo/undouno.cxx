@@ -76,28 +76,32 @@ public:
     }
 };
 
-class UndoSplit final : public ScSimpleUndo, public svx::UnoUndoState
+/// The panes belong to one view of the document.
+class UndoPanes final : public ScSimpleUndo, public svx::UnoUndoState
 {
 public:
-    explicit UndoSplit(ScTabViewShell& rViewShell)
+    explicit UndoPanes(ScTabViewShell& rViewShell)
         : ScSimpleUndo(*rViewShell.GetViewData().GetDocShell())
+        , mnView(rViewShell.GetViewShellId())
         , mnTab(rViewShell.GetViewData().GetTabNumber())
-        , maUndo(rViewShell.GetViewData())
+        , maUndo(rViewShell.GetViewData().GetPanes(mnTab))
         , maRedo(maUndo)
     {
     }
 
     virtual void Undo() override
     {
-        onSheet([this](ScTabViewShell& rViewShell) {
-            maRedo = State(rViewShell.GetViewData());
-            maUndo.apply(rViewShell);
-        });
+        if (ScTabViewShell* pViewShell = getView())
+        {
+            maRedo = pViewShell->GetViewData().GetPanes(mnTab);
+            apply(*pViewShell, maUndo);
+        }
     }
 
     virtual void Redo() override
     {
-        onSheet([this](ScTabViewShell& rViewShell) { maRedo.apply(rViewShell); });
+        if (ScTabViewShell* pViewShell = getView())
+            apply(*pViewShell, maRedo);
     }
 
     virtual void Repeat(SfxRepeatTarget&) override {}
@@ -107,98 +111,69 @@ public:
 
     virtual bool isCurrent() const override
     {
-        bool bCurrent = false;
-        onSheet([this, &bCurrent](ScTabViewShell& rViewShell) {
-            bCurrent = maUndo == State(rViewShell.GetViewData());
-        });
-        return bCurrent;
+        ScTabViewShell* pViewShell = getView();
+        return pViewShell && isSame(maUndo, pViewShell->GetViewData().GetPanes(mnTab));
     }
 
 private:
-    struct State
+    typedef ScViewData::Panes Panes;
+
+    /// Null if it has been closed since.
+    ScTabViewShell* getView() const
     {
-        ScSplitMode meModeX;
-        ScSplitMode meModeY;
-        tools::Long mnSplitX;
-        tools::Long mnSplitY;
-        SCCOL mnFixX;
-        SCROW mnFixY;
-        SCCOL mnLeft;
-        SCCOL mnRight;
-        SCROW mnTop;
-        SCROW mnBottom;
-
-        explicit State(const ScViewData& rData)
-            : meModeX(rData.GetHSplitMode())
-            , meModeY(rData.GetVSplitMode())
-            , mnSplitX(rData.GetHSplitPos())
-            , mnSplitY(rData.GetVSplitPos())
-            , mnFixX(rData.GetFixPosX())
-            , mnFixY(rData.GetFixPosY())
-            , mnLeft(rData.GetPosX(SC_SPLIT_LEFT))
-            , mnRight(rData.GetPosX(SC_SPLIT_RIGHT))
-            , mnTop(rData.GetPosY(SC_SPLIT_TOP))
-            , mnBottom(rData.GetPosY(SC_SPLIT_BOTTOM))
+        if (mnTab >= rDocShell.GetDocument().GetTableCount())
+            return nullptr;
+        for (SfxViewShell* pViewShell = SfxViewShell::GetFirst(false); pViewShell;
+             pViewShell = SfxViewShell::GetNext(*pViewShell, false))
         {
+            if (pViewShell->GetViewShellId() == mnView)
+                return dynamic_cast<ScTabViewShell*>(pViewShell);
         }
+        return nullptr;
+    }
 
-        /// Whether the panes are the same; how far they are scrolled is up to the user.
-        bool operator==(const State& rOther) const
-        {
-            const auto isSame = [](ScSplitMode eOne, ScSplitMode eOther, bool bPixels, bool bCells) {
-                return eOne == eOther
-                       && (eOne == SC_SPLIT_NONE || (eOne == SC_SPLIT_FIX ? bCells : bPixels));
-            };
-            return isSame(meModeX, rOther.meModeX, mnSplitX == rOther.mnSplitX,
-                          mnFixX == rOther.mnFixX)
-                   && isSame(meModeY, rOther.meModeY, mnSplitY == rOther.mnSplitY,
-                             mnFixY == rOther.mnFixY);
-        }
+    /// How far the panes are scrolled is up to the user.
+    static bool isSame(const Panes& rOne, const Panes& rOther)
+    {
+        const auto isSameMode = [](ScSplitMode eOne, ScSplitMode eOther, bool bPixels, bool bCells) {
+            return eOne == eOther
+                   && (eOne == SC_SPLIT_NONE || (eOne == SC_SPLIT_FIX ? bCells : bPixels));
+        };
+        return isSameMode(rOne.meModeX, rOther.meModeX, rOne.mnSplitX == rOther.mnSplitX,
+                          rOne.mnFixX == rOther.mnFixX)
+               && isSameMode(rOne.meModeY, rOther.meModeY, rOne.mnSplitY == rOther.mnSplitY,
+                             rOne.mnFixY == rOther.mnFixY);
+    }
 
-        void apply(ScTabViewShell& rViewShell) const
+    void apply(ScTabViewShell& rViewShell, Panes aPanes) const
+    {
+        ScViewData& rData = rViewShell.GetViewData();
+        const bool bInFront = rData.GetTabNumber() == mnTab;
+        if (bInFront)
         {
-            ScViewData& rData = rViewShell.GetViewData();
             rViewShell.RemoveSplit();
             // Lets the view make the panes and choose the active one.
-            rViewShell.SplitAtPixel(Point(meModeX != SC_SPLIT_NONE ? mnSplitX : 0,
-                                          meModeY != SC_SPLIT_NONE ? mnSplitY : 0));
-            rData.SetHSplitMode(meModeX);
-            rData.SetVSplitMode(meModeY);
-            rData.SetHSplitPos(mnSplitX);
-            rData.SetVSplitPos(mnSplitY);
-            rData.SetFixPosX(mnFixX);
-            rData.SetFixPosY(mnFixY);
-            rData.SetPosX(SC_SPLIT_LEFT, mnLeft);
-            rData.SetPosX(SC_SPLIT_RIGHT, mnRight);
-            rData.SetPosY(SC_SPLIT_TOP, mnTop);
-            rData.SetPosY(SC_SPLIT_BOTTOM, mnBottom);
+            rViewShell.SplitAtPixel(Point(aPanes.meModeX != SC_SPLIT_NONE ? aPanes.mnSplitX : 0,
+                                          aPanes.meModeY != SC_SPLIT_NONE ? aPanes.mnSplitY : 0));
+            aPanes.meActive = rData.GetActivePart();
+        }
+        rData.SetPanes(mnTab, aPanes);
+        if (bInFront)
+        {
             rViewShell.SetNewVisArea();
             rViewShell.RepeatResize();
             rViewShell.PaintLeft();
             rViewShell.PaintTop();
             rViewShell.PaintGrid();
             rViewShell.InvalidateSplit();
-            rData.GetDocShell()->SetDocumentModified();
         }
-    };
-
-    /// The panes belong to a view and can only be reached for the sheet in front of it.
-    template <class Function> void onSheet(const Function& rFunction) const
-    {
-        ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
-        if (!pViewShell || mnTab >= rDocShell.GetDocument().GetTableCount())
-            return;
-        const SCTAB nFront = pViewShell->GetViewData().GetTabNumber();
-        if (nFront != mnTab)
-            pViewShell->SetTabNo(mnTab);
-        rFunction(*pViewShell);
-        if (nFront != mnTab)
-            pViewShell->SetTabNo(nFront);
+        rDocShell.SetDocumentModified();
     }
 
+    ViewShellId mnView;
     SCTAB mnTab;
-    State maUndo;
-    State maRedo;
+    Panes maUndo;
+    Panes maRedo;
 };
 }
 
@@ -235,7 +210,7 @@ void splitChanges(ScTabViewShell& rViewShell)
 {
     ScDocShell& rDocShell = *rViewShell.GetViewData().GetDocShell();
     if (getRecorder(rDocShell))
-        rDocShell.GetUndoManager()->AddUndoAction(std::make_unique<UndoSplit>(rViewShell));
+        rDocShell.GetUndoManager()->AddUndoAction(std::make_unique<UndoPanes>(rViewShell));
 }
 }
 

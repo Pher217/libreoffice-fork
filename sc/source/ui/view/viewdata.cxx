@@ -2984,6 +2984,49 @@ void ScViewData::GetMouseQuadrant( const Point& rClickPos, ScSplitPos eWhich,
     rTop  = rClickPos.Y() - aCellStart.Y() <= nSizeY / 2;
 }
 
+ScViewData::Panes ScViewData::GetPanes( SCTAB nTab ) const
+{
+    Panes aPanes;
+    if (nTab < 0 || o3tl::make_unsigned(nTab) >= maTabData.size() || !maTabData[nTab])
+        return aPanes;
+    const ScViewDataTable& rTab = *maTabData[nTab];
+    aPanes.meModeX = rTab.eHSplitMode;
+    aPanes.meModeY = rTab.eVSplitMode;
+    aPanes.meActive = rTab.eWhichActive;
+    aPanes.mnSplitX = rTab.nHSplitPos;
+    aPanes.mnSplitY = rTab.nVSplitPos;
+    aPanes.mnFixX = rTab.nFixPosX;
+    aPanes.mnFixY = rTab.nFixPosY;
+    std::copy(std::begin(rTab.nPosX), std::end(rTab.nPosX), aPanes.mnPosX);
+    std::copy(std::begin(rTab.nPosY), std::end(rTab.nPosY), aPanes.mnPosY);
+    return aPanes;
+}
+
+void ScViewData::SetPanes( SCTAB nTab, const Panes& rPanes )
+{
+    EnsureTabDataSize(nTab + 1);
+    if (!maTabData[nTab])
+        CreateTabData(nTab);
+
+    // The positions are counted from the sheet that is current.
+    const SCTAB nCurrent = std::exchange(mnTabNumber, nTab);
+    ScViewDataTable* const pCurrent = std::exchange(pThisTab, maTabData[nTab].get());
+    pThisTab->eHSplitMode = rPanes.meModeX;
+    pThisTab->eVSplitMode = rPanes.meModeY;
+    pThisTab->nHSplitPos = rPanes.mnSplitX;
+    pThisTab->nVSplitPos = rPanes.mnSplitY;
+    pThisTab->nFixPosX = rPanes.mnFixX;
+    pThisTab->nFixPosY = rPanes.mnFixY;
+    pThisTab->eWhichActive = rPanes.meActive;
+    pThisTab->eWhichActive = pThisTab->SanitizeWhichActive();
+    for (ScHSplitPos eWhich : { SC_SPLIT_LEFT, SC_SPLIT_RIGHT })
+        SetPosX(eWhich, rPanes.mnPosX[eWhich]);
+    for (ScVSplitPos eWhich : { SC_SPLIT_TOP, SC_SPLIT_BOTTOM })
+        SetPosY(eWhich, rPanes.mnPosY[eWhich]);
+    mnTabNumber = nCurrent;
+    pThisTab = pCurrent;
+}
+
 void ScViewData::SetPosX( ScHSplitPos eWhich, SCCOL nNewPosX )
 {
     // in the tiled rendering case, nPosX [the leftmost visible column] must be 0

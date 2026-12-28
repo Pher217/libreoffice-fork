@@ -245,10 +245,12 @@ sc/source/ui/docshell/docfunc.cxx
 sc/source/ui/inc/condformatuno.hxx
 sc/source/ui/inc/undoblk.hxx
 sc/source/ui/inc/undodraw.hxx
+sc/source/ui/inc/viewdata.hxx
 sc/source/ui/unoobj/condformatuno.cxx
 sc/source/ui/unoobj/docuno.cxx
 sc/source/ui/unoobj/shapeuno.cxx
 sc/source/ui/unoobj/viewuno.cxx
+sc/source/ui/view/viewdata.cxx
 sd/Module_sd.mk
 sd/inc/drawdoc.hxx
 sd/inc/sdpage.hxx
