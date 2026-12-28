@@ -9,21 +9,29 @@
 
 #include <undouno.hxx>
 
+#include <attrib.hxx>
 #include <colorscale.hxx>
 #include <conditio.hxx>
+#include <dociter.hxx>
 #include <docsh.hxx>
 #include <document.hxx>
 #include <drwlayer.hxx>
+#include <patattr.hxx>
+#include <scitems.hxx>
 #include <svl/undo.hxx>
 #include <svx/unoundo.hxx>
 #include <tabvwsh.hxx>
 #include <tokenarray.hxx>
 #include <undoblk.hxx>
 #include <undodraw.hxx>
+#include <validat.hxx>
 #include <viewdata.hxx>
 
 #include <algorithm>
 #include <memory>
+#include <set>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -164,6 +172,67 @@ public:
     }
 };
 
+/** The validity rules in use, which are one list for all sheets. LibreOffice changes them when a
+    sheet they point to goes, and does not bring them back. */
+class UndoValidity final : public ScSimpleUndo, public svx::UnoUndoState
+{
+public:
+    explicit UndoValidity(ScDocShell& rDocShell)
+        : ScSimpleUndo(rDocShell)
+    {
+        ScDocument& rDoc = rDocShell.GetDocument();
+        std::set<sal_uInt32> aKeys;
+        for (SCTAB nTab = 0; nTab < rDoc.GetTableCount(); ++nTab)
+        {
+            ScAttrRectIterator aIter(rDoc, nTab, 0, 0, rDoc.MaxCol(), rDoc.MaxRow());
+            SCCOL nCol1, nCol2;
+            SCROW nRow1, nRow2;
+            while (const ScPatternAttr* pPattern = aIter.GetNext(nCol1, nCol2, nRow1, nRow2))
+                aKeys.insert(pPattern->GetItem(ATTR_VALIDDATA).GetValue());
+        }
+        aKeys.erase(0);
+        for (sal_uInt32 nKey : aKeys)
+        {
+            if (const ScValidationData* pRule = rDoc.GetValidationEntry(nKey))
+                maRules.emplace_back(nKey, pRule->Clone());
+        }
+    }
+
+    virtual void Undo() override
+    {
+        for (const auto & [ nKey, pThen ] : maRules)
+        {
+            // The list offers no way to change a rule: the key is all that the cells know of it.
+            auto pNow = const_cast<ScValidationData*>(
+                rDocShell.GetDocument().GetValidationEntry(nKey));
+            if (!pNow || pNow->EqualEntries(*pThen))
+                continue;
+            if (std::unique_ptr<ScTokenArray> pFormula = pThen->CreateFlatCopiedTokenArray(0))
+                pNow->SetFormula1(*pFormula->Clone());
+            if (std::unique_ptr<ScTokenArray> pFormula = pThen->CreateFlatCopiedTokenArray(1))
+                pNow->SetFormula2(*pFormula->Clone());
+        }
+    }
+
+    // What comes after it changes the rules again.
+    virtual void Redo() override {}
+    virtual void Repeat(SfxRepeatTarget&) override {}
+    virtual bool CanRepeat(SfxRepeatTarget&) const override { return false; }
+    virtual OUString GetComment() const override { return OUString(); }
+
+    virtual bool isCurrent() const override
+    {
+        return std::all_of(maRules.begin(), maRules.end(), [this](const auto& rRule) {
+            const ScValidationData* pNow
+                = rDocShell.GetDocument().GetValidationEntry(rRule.first);
+            return pNow && pNow->EqualEntries(*rRule.second);
+        });
+    }
+
+private:
+    std::vector<std::pair<sal_uInt32, std::unique_ptr<ScValidationData>>> maRules;
+};
+
 /// The panes belong to one view of the document.
 class UndoPanes final : public ScSimpleUndo, public svx::UnoUndoState
 {
@@ -292,6 +361,20 @@ void condFormatsChange(ScDocShell& rDocShell, SCTAB nTab)
             rDocShell.GetUndoManager()->AddUndoAction(
                 std::make_unique<UndoCondFormats>(rDocShell, nTab));
         });
+}
+
+void sheetGoes(ScDocShell& rDocShell, SCTAB nTab)
+{
+    if (!getRecorder(rDocShell))
+        return;
+    const ScDocument& rDoc = rDocShell.GetDocument();
+    for (SCTAB nOther = 0; nOther < rDoc.GetTableCount(); ++nOther)
+    {
+        const ScConditionalFormatList* pFormats = rDoc.GetCondFormList(nOther);
+        if (nOther != nTab && pFormats && !pFormats->empty())
+            condFormatsChange(rDocShell, nOther);
+    }
+    rDocShell.GetUndoManager()->AddUndoAction(std::make_unique<UndoValidity>(rDocShell));
 }
 
 void splitChanges(ScTabViewShell& rViewShell)

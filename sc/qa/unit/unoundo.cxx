@@ -373,6 +373,48 @@ CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testDeletedSheet)
     CPPUNIT_ASSERT(formula(0) != aFormulas[0]);
 }
 
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testReferencesToDeletedSheet)
+{
+    // Given a conditional format, a validity rule, a name and a chart that point to another sheet,
+    // when that sheet is deleted over UNO, then Undo brings all of them back and Redo works.
+    createWorkbook(false);
+    auto xCells = sheet(0)->getCellRangeByName(u"A1:A3"_ustr).queryThrow<beans::XPropertySet>();
+    uno::Reference<sheet::XSheetConditionalEntries> xRules(
+        xCells->getPropertyValue(u"ConditionalFormat"_ustr), uno::UNO_QUERY_THROW);
+    xRules->addNew({ comphelper::makePropertyValue(u"Operator"_ustr,
+                                                   sheet::ConditionOperator_FORMULA),
+                     comphelper::makePropertyValue(u"Formula1"_ustr, u"$Data.$A$2>0"_ustr),
+                     comphelper::makePropertyValue(u"StyleName"_ustr, u"Good"_ustr) });
+    xCells->setPropertyValue(u"ConditionalFormat"_ustr, uno::Any(xRules));
+    uno::Reference<beans::XPropertySet> xRule(xCells->getPropertyValue(u"Validation"_ustr),
+                                              uno::UNO_QUERY_THROW);
+    xRule->setPropertyValue(u"Type"_ustr, uno::Any(sheet::ValidationType_LIST));
+    xRule.queryThrow<sheet::XSheetCondition>()->setFormula1(u"$Data.$A$1:$A$5"_ustr);
+    xCells->setPropertyValue(u"Validation"_ustr, uno::Any(xRule));
+    uno::Reference<sheet::XNamedRanges> xNames(
+        mxComponent.queryThrow<beans::XPropertySet>()->getPropertyValue(u"NamedRanges"_ustr),
+        uno::UNO_QUERY_THROW);
+    xNames->addNewByName(u"Second"_ustr, u"$Data.$A$2"_ustr, {}, 0);
+    sheet(0).queryThrow<table::XTableChartsSupplier>()->getCharts()->addNewByName(
+        u"Chart"_ustr, { 5000, 1000, 8000, 5000 }, { { 1, 0, 0, 0, 4 } }, false, false);
+    undoManager()->clear();
+    const OString aBefore = saved();
+
+    call([this] {
+        mxComponent.queryThrow<sheet::XSpreadsheetDocument>()->getSheets()->removeByName(
+            u"Data"_ustr);
+    });
+    const OString aAfter = saved();
+    CPPUNIT_ASSERT(aBefore != aAfter);
+
+    undoManager()->undo();
+    assertSame("undo", aBefore, saved());
+    undoManager()->redo();
+    assertSame("redo", aAfter, saved());
+    undoManager()->undo();
+    assertSame("second undo", aBefore, saved());
+}
+
 CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testOtherWorkbookInFront)
 {
     // Given two workbooks, when Undo and Redo run over UNO in the one that is not in front, then

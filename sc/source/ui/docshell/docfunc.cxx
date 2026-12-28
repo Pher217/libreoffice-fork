@@ -76,6 +76,7 @@
 #include <undocell.hxx>
 #include <undodraw.hxx>
 #include <undotab.hxx>
+#include <undouno.hxx>
 #include <sizedev.hxx>
 #include <scmod.hxx>
 #include <inputhdl.hxx>
@@ -3429,6 +3430,7 @@ bool ScDocFunc::DeleteTable( SCTAB nTab, bool bRecord )
         rDoc.CopyToDocument(0,0,nTab, rDoc.MaxCol(),rDoc.MaxRow(),nTab, InsertDeleteFlags::ALL,false, *pUndoDoc );
         if (rDoc.GetDrawLayer() && svx::UnoUndoRecorder::get(*rDoc.GetDrawLayer()))
         {
+            sc::unoundo::sheetGoes(rDocShell, nTab);
             // The formulas of the other sheets that point to this one become #REF! and would stay
             // so: ScMoveUndo::UndoRef brings back those that are in the undo document.
             for (SCTAB nOther = 0; nOther < nCount; ++nOther)
