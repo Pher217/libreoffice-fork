@@ -11,9 +11,13 @@
 
 #include <com/sun/star/animations/XAnimationNodeSupplier.hpp>
 #include <com/sun/star/container/XEnumerationAccess.hpp>
+#include <com/sun/star/container/XIdentifierContainer.hpp>
+#include <com/sun/star/container/XIndexContainer.hpp>
 #include <com/sun/star/drawing/FillStyle.hpp>
+#include <com/sun/star/drawing/GluePoint2.hpp>
 #include <com/sun/star/drawing/ShapeCollection.hpp>
 #include <com/sun/star/drawing/XDrawPageDuplicator.hpp>
+#include <com/sun/star/drawing/XGluePointsSupplier.hpp>
 #include <com/sun/star/drawing/XMasterPagesSupplier.hpp>
 #include <com/sun/star/drawing/XShapeGrouper.hpp>
 #include <com/sun/star/frame/XStorable.hpp>
@@ -65,6 +69,16 @@ protected:
     {
         return uno::Reference<table::XCellRange>(shape(0, 3)->getPropertyValue(u"Model"_ustr),
                                                  uno::UNO_QUERY_THROW);
+    }
+    uno::Reference<container::XIdentifierContainer> gluePoints(sal_Int32 nPage, sal_Int32 nShape)
+    {
+        return uno::Reference<container::XIdentifierContainer>(
+            shape(nPage, nShape).queryThrow<drawing::XGluePointsSupplier>()->getGluePoints(),
+            uno::UNO_QUERY_THROW);
+    }
+    static drawing::GluePoint2 gluePoint(sal_Int32 nX)
+    {
+        return { { nX, 50 }, false, drawing::Alignment_CENTER, drawing::EscapeDirection_RIGHT, true };
     }
     uno::Reference<beans::XPropertySet> add(const uno::Reference<drawing::XShapes>& xWhere,
                                             const OUString& rKind, awt::Point aPoint, awt::Size aSize)
@@ -228,6 +242,15 @@ CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testObjects)
         write(xMember, u"x"_ustr);
         add(shape(0, 4).queryThrow<drawing::XShapes>(), u"EllipseShape"_ustr, { 500, 500 },
             { 700, 700 });
+    });
+    check("glue points", [this] {
+        auto xPoints = gluePoints(0, 2);
+        const sal_Int32 nFirst = xPoints->insert(uno::Any(gluePoint(100)));
+        const sal_Int32 nSecond = xPoints->insert(uno::Any(gluePoint(200)));
+        xPoints->replaceByIdentifer(nFirst, uno::Any(gluePoint(300)));
+        xPoints->removeByIdentifier(nSecond);
+        xPoints.queryThrow<container::XIndexContainer>()->insertByIndex(
+            0, uno::Any(gluePoint(400)));
     });
     check("order", [this] {
         shape(0, 1)->setPropertyValue(u"ZOrder"_ustr, uno::Any(sal_Int32(3)));
@@ -411,6 +434,54 @@ CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testNoChange)
     check("effects", [this] {
         page(0).queryThrow<animations::XAnimationNodeSupplier>()->getAnimationNode();
     });
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testOnlyGluePointsDiffer)
+{
+    // Given a shape with a glue point, when only that point differs after a call, then Undo brings
+    // it back: that there are as many as before does not make the call one without effect.
+    createDeck();
+    const uno::Any aFill(sal_Int32(0x112233));
+    shape(0, 2)->setPropertyValue(u"FillColor"_ustr, aFill);
+    const sal_Int32 nPoint = gluePoints(0, 2)->insert(uno::Any(gluePoint(100)));
+    undoManager()->clear();
+    const OString aBefore = saved();
+
+    call([&] {
+        shape(0, 2)->setPropertyValue(u"FillColor"_ustr, uno::Any(sal_Int32(255)));
+        gluePoints(0, 2)->replaceByIdentifer(nPoint, uno::Any(gluePoint(200)));
+        shape(0, 2)->setPropertyValue(u"FillColor"_ustr, aFill);
+    });
+
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), undoManager()->getAllUndoActionTitles().getLength());
+    undoManager()->undo();
+    assertSame("undo", aBefore, saved());
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(100), gluePoints(0, 2)
+                                             ->getByIdentifier(nPoint)
+                                             .get<drawing::GluePoint2>()
+                                             .Position.X);
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testReadGluePointsOfCustomShape)
+{
+    // Given a star, when a call sets its place again and reads its glue points, for which the shape
+    // makes its own ones, then nothing has changed.
+    createDeck();
+    auto xStar = add(page(0), u"CustomShape"_ustr, { 100, 100 }, { 2000, 2000 });
+    xStar->setPropertyValue(
+        u"CustomShapeGeometry"_ustr,
+        uno::Any(uno::Sequence<beans::PropertyValue>{
+            comphelper::makePropertyValue(u"Type"_ustr, u"star5"_ustr) }));
+    undoManager()->clear();
+    const sal_Int32 nStar = page(0)->getCount() - 1;
+
+    call([&] {
+        auto xShape = shape(0, nStar).queryThrow<drawing::XShape>();
+        xShape->setPosition(xShape->getPosition());
+        gluePoints(0, nStar)->getIdentifiers();
+    });
+
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), undoManager()->getAllUndoActionTitles().getLength());
 }
 
 CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testOff)

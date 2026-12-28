@@ -312,9 +312,32 @@ void setItemsDirect(SdrObject& rObject, const SfxItemSet& rItems)
     }
 }
 
-sal_uInt16 getGluePointCount(const SdrObjGeoData& rGeo)
+/** The glue points somebody has set. A custom shape adds its own to them when it is asked for any,
+    they follow from its geometry. */
+std::vector<SdrGluePoint> getGluePoints(const SdrObjGeoData& rGeo)
 {
-    return rGeo.moGluePoints ? rGeo.moGluePoints->GetCount() : 0;
+    std::vector<SdrGluePoint> aPoints;
+    for (sal_uInt16 i = 0; rGeo.moGluePoints && i < rGeo.moGluePoints->GetCount(); ++i)
+    {
+        const SdrGluePoint& rPoint = (*rGeo.moGluePoints)[i];
+        if (rPoint.IsUserDefined())
+            aPoints.push_back(rPoint);
+    }
+    return aPoints;
+}
+
+bool hasSameGluePoints(const SdrObjGeoData& rOne, const SdrObjGeoData& rOther)
+{
+    const std::vector<SdrGluePoint> aOne = getGluePoints(rOne);
+    const std::vector<SdrGluePoint> aOther = getGluePoints(rOther);
+    return std::equal(aOne.begin(), aOne.end(), aOther.begin(), aOther.end(),
+                      [](const SdrGluePoint& rLeft, const SdrGluePoint& rRight) {
+                          return rLeft.GetId() == rRight.GetId()
+                                 && rLeft.GetPos() == rRight.GetPos()
+                                 && rLeft.IsPercent() == rRight.IsPercent()
+                                 && rLeft.GetAlign() == rRight.GetAlign()
+                                 && rLeft.GetEscDir() == rRight.GetEscDir();
+                      });
 }
 
 }
@@ -389,7 +412,7 @@ bool SdrUndoUnoObject::isSame(const State& rOne, const State& rOther)
            && rOne.maPoints == rOther.maPoints && rOneGeo.mnLayerID == rOtherGeo.mnLayerID
            && rOneGeo.bMovProt == rOtherGeo.bMovProt && rOneGeo.bSizProt == rOtherGeo.bSizProt
            && rOneGeo.bNoPrint == rOtherGeo.bNoPrint && rOneGeo.mbVisible == rOtherGeo.mbVisible
-           && getGluePointCount(rOneGeo) == getGluePointCount(rOtherGeo)
+           && hasSameGluePoints(rOneGeo, rOtherGeo)
            && std::equal(rOne.maChildren.begin(), rOne.maChildren.end(), rOther.maChildren.begin(),
                          rOther.maChildren.end(), [](const auto& rLeft, const auto& rRight) {
                              return rLeft.first == rRight.first
