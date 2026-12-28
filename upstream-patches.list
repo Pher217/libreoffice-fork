@@ -220,3 +220,8 @@ sw/source/core/undo/undobj.cxx
 # Writer: a tracked section at the end of the document was not recorded anymore after saving.
 sw/qa/core/unocore/unocore.cxx
 sw/source/core/unocore/unotext.cxx
+# Writer: no Word comment in a .doc for a change whose comment is only invisible signs.
+sw/qa/extras/ww8export/ww8export4.cxx
+sw/source/filter/ww8/wrtw8sty.cxx
+sw/source/filter/ww8/wrtww8.hxx
+sw/source/filter/ww8/ww8atr.cxx
