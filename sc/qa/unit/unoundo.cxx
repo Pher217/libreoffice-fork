@@ -373,6 +373,73 @@ CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testDeletedSheet)
     CPPUNIT_ASSERT(formula(0) != aFormulas[0]);
 }
 
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testOtherWorkbookInFront)
+{
+    // Given two workbooks, when Undo and Redo run over UNO in the one that is not in front, then
+    // they change its sheets, and never those of the other one.
+    typedef uno::Reference<sheet::XSpreadsheets> Sheets;
+    const std::vector<std::pair<std::string, std::function<void(const Sheets&)>>> aChanges{
+        { "delete", [](const Sheets& xSheets) { xSheets->removeByName(u"Data"_ustr); } },
+        { "insert", [](const Sheets& xSheets) { xSheets->insertNewByName(u"New"_ustr, 1); } },
+        { "append", [](const Sheets& xSheets) { xSheets->insertNewByName(u"New"_ustr, 2); } },
+        { "move", [](const Sheets& xSheets) { xSheets->moveByName(u"Data"_ustr, 0); } },
+        { "copy",
+          [](const Sheets& xSheets) { xSheets->copyByName(u"Data"_ustr, u"Copy"_ustr, 0); } },
+        { "rename",
+          [](const Sheets& xSheets) {
+              uno::Reference<container::XNamed>(xSheets->getByName(u"Data"_ustr),
+                                                uno::UNO_QUERY_THROW)
+                  ->setName(u"Other"_ustr);
+          } },
+    };
+    for (const auto& [ rWhat, rChange ] : aChanges)
+    {
+        if (mxComponent2.is())
+        {
+            mxComponent2->dispose();
+            mxComponent2.clear();
+        }
+        createWorkbook(false);
+        Sheets xSheets = mxComponent.queryThrow<sheet::XSpreadsheetDocument>()->getSheets();
+        const uno::Sequence<OUString> aBefore = xSheets->getElementNames();
+        call([&] { rChange(xSheets); });
+        const uno::Sequence<OUString> aAfter = xSheets->getElementNames();
+        CPPUNIT_ASSERT_MESSAGE(rWhat, aBefore != aAfter);
+
+        mxComponent2 = mxDesktop->loadComponentFromURL(u"private:factory/scalc"_ustr,
+                                                       u"_blank"_ustr, 0, {});
+        Sheets xOthers = mxComponent2.queryThrow<sheet::XSpreadsheetDocument>()->getSheets();
+        for (const OUString& rName : { u"B2"_ustr, u"B3"_ustr, u"B4"_ustr })
+            xOthers->insertNewByName(rName, xOthers->getElementNames().getLength());
+        const uno::Sequence<OUString> aOthers = xOthers->getElementNames();
+
+        undoManager()->undo();
+        CPPUNIT_ASSERT_MESSAGE(rWhat + ": undo, the other", aOthers == xOthers->getElementNames());
+        CPPUNIT_ASSERT_MESSAGE(rWhat + ": undo", aBefore == xSheets->getElementNames());
+        undoManager()->redo();
+        CPPUNIT_ASSERT_MESSAGE(rWhat + ": redo, the other", aOthers == xOthers->getElementNames());
+        CPPUNIT_ASSERT_MESSAGE(rWhat + ": redo", aAfter == xSheets->getElementNames());
+    }
+}
+
+/// What a window shows of the sheet in front: whether and where it is split, and every pane.
+std::vector<sal_Int32> getPanes(const uno::Reference<frame::XController>& xController)
+{
+    auto xSplit = xController.queryThrow<sheet::XViewSplitable>();
+    std::vector<sal_Int32> aPanes{ xController.queryThrow<sheet::XViewFreezable>()->hasFrozenPanes(),
+                                   xSplit->getSplitColumn(), xSplit->getSplitRow() };
+    auto xPanes = xController.queryThrow<container::XIndexAccess>();
+    for (sal_Int32 i = 0; i < xPanes->getCount(); ++i)
+    {
+        const table::CellRangeAddress aRange
+            = uno::Reference<sheet::XViewPane>(xPanes->getByIndex(i), uno::UNO_QUERY_THROW)
+                  ->getVisibleRange();
+        aPanes.insert(aPanes.end(),
+                      { aRange.StartColumn, aRange.StartRow, aRange.EndColumn, aRange.EndRow });
+    }
+    return aPanes;
+}
+
 CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testFreezeShowsTheSame)
 {
     // Given a window with frozen panes, when they are changed over UNO, then after Undo and after

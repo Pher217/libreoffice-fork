@@ -160,7 +160,7 @@ void ScUndoInsertTab::SetChangeTrack()
 
 void ScUndoInsertTab::Undo()
 {
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (!pViewShell)
         return;
 
@@ -193,7 +193,7 @@ void ScUndoInsertTab::Undo()
 
 void ScUndoInsertTab::Redo()
 {
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (!pViewShell)
         return;
 
@@ -279,7 +279,7 @@ void ScUndoInsertTables::SetChangeTrack()
 
 void ScUndoInsertTables::Undo()
 {
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (!pViewShell)
         return;
 
@@ -305,7 +305,7 @@ void ScUndoInsertTables::Undo()
 
 void ScUndoInsertTables::Redo()
 {
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (!pViewShell)
         return;
 
@@ -443,7 +443,7 @@ void ScUndoDeleteTab::Undo()
     if ( pChangeTrack )
         pChangeTrack->Undo( nStartChangeAction, nEndChangeAction );
 
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (comphelper::LibreOfficeKit::isActive() && !theTabs.empty())
     {
         if (pViewShell)
@@ -472,7 +472,7 @@ void ScUndoDeleteTab::Undo()
 
 void ScUndoDeleteTab::Redo()
 {
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (!pViewShell)
         return;
 
@@ -546,7 +546,7 @@ void ScUndoRenameTab::DoChange( SCTAB nTabP, const OUString& rName ) const
     rDocShell.PostDataChanged();
 
     // The sheet name might be used in a formula ...
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (pViewShell)
         pViewShell->UpdateInputHandler();
 }
@@ -595,7 +595,7 @@ OUString ScUndoMoveTab::GetComment() const
 
 void ScUndoMoveTab::DoChange( bool bUndo ) const
 {
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (!pViewShell)
         return;
 
@@ -709,7 +709,7 @@ OUString ScUndoCopyTab::GetComment() const
 
 void ScUndoCopyTab::DoChange() const
 {
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
 
     if (pViewShell)
         pViewShell->SetTabNo((*mpOldTabs)[0],true);
@@ -758,7 +758,7 @@ void ScUndoCopyTab::Undo()
 
 void ScUndoCopyTab::Redo()
 {
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (!pViewShell)
         return;
 
@@ -933,7 +933,7 @@ void ScUndoMakeScenario::Undo()
     rDocShell.PostPaint(0,0,nDestTab,rDoc.MaxCol(),rDoc.MaxRow(),MAXTAB, PaintPartFlags::All);
     rDocShell.PostDataChanged();
 
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (pViewShell)
         pViewShell->SetTabNo( nSrcTab, true );
 
@@ -957,7 +957,7 @@ void ScUndoMakeScenario::Redo()
     bDrawIsInUndo = false;
     rDocShell.SetInUndo( false );
 
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (pViewShell)
         pViewShell->SetTabNo( nDestTab, true );
 
@@ -998,7 +998,7 @@ OUString ScUndoImportTab::GetComment() const
 
 void ScUndoImportTab::DoChange() const
 {
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (!pViewShell)
         return;
 
@@ -1221,7 +1221,7 @@ ScUndoShowHideTab::~ScUndoShowHideTab()
 
 void ScUndoShowHideTab::DoChange( bool bShowP ) const
 {
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (!pViewShell)
         return;
 
@@ -1301,7 +1301,7 @@ void ScUndoDocProtect::DoProtect(bool bProtect)
         rDoc.SetDocProtection(nullptr);
     }
 
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (pViewShell)
     {
         pViewShell->UpdateLayerLocks();
@@ -1369,7 +1369,7 @@ void ScUndoTabProtect::DoProtect(bool bProtect)
         rDoc.SetTabProtection(mnTab, nullptr);
     }
 
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (pViewShell)
     {
         if (ScTabView* pTabView = pViewShell->GetViewData().GetView())
@@ -1434,7 +1434,7 @@ void ScUndoPrintRange::DoChange(bool bUndo)
     else
         rDoc.RestorePrintRanges( *pNewRanges );
 
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (pViewShell)
         pViewShell->SetTabNo( nTab );
 
@@ -1518,7 +1518,7 @@ void ScUndoScenarioFlags::Undo()
 
     rDocShell.PostPaintGridAll();
     // The sheet name might be used in a formula ...
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (pViewShell)
         pViewShell->UpdateInputHandler();
 
@@ -1535,7 +1535,7 @@ void ScUndoScenarioFlags::Redo()
 
     rDocShell.PostPaintGridAll();
     // The sheet name might be used in a formula ...
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (pViewShell)
         pViewShell->UpdateInputHandler();
 
@@ -1648,7 +1648,7 @@ void ScUndoLayoutRTL::DoChange( bool bNew )
     ScDocument& rDoc = rDocShell.GetDocument();
     rDoc.SetLayoutRTL(nTab, bNew, ScObjectHandling::MirrorRTLMode);
 
-    ScTabViewShell* pViewShell = ScTabViewShell::GetActiveViewShell();
+    ScTabViewShell* pViewShell = rDocShell.GetBestViewShell(false);
     if (pViewShell)
         pViewShell->SetTabNo(nTab,true);
 
