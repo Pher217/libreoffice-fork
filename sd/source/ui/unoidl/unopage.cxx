@@ -2920,6 +2920,8 @@ void SdMasterPage::setBackground( const Any& rValue )
 
                 if( pStyleSheet )
                 {
+                    if (auto pSdStyle = dynamic_cast<SdStyleSheet*>(pStyleSheet))
+                        sd::unoundo::styleChanges(*pSdStyle);
                     pStyleSheet->GetItemSet().Put( aSet );
 
                     // repaint only

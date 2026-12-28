@@ -546,6 +546,98 @@ CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testStepInsideStep)
     });
 }
 
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testReadEffectThatDims)
+{
+    // Given an effect that dims its shape afterwards, which one node of the effects tells of
+    // another, when a call only reads the effects, then no step is left.
+    createDeck();
+    shape(0, 2)->setPropertyValue(u"Effect"_ustr, uno::Any(presentation::AnimationEffect_APPEAR));
+    shape(0, 2)->setPropertyValue(u"DimPrevious"_ustr, uno::Any(true));
+    shape(0, 2)->setPropertyValue(u"DimColor"_ustr, uno::Any(sal_Int32(0x00FF00)));
+    page(0).queryThrow<animations::XAnimationNodeSupplier>()->getAnimationNode();
+    undoManager()->clear();
+
+    call([this] {
+        page(0).queryThrow<animations::XAnimationNodeSupplier>()->getAnimationNode();
+    });
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), undoManager()->getAllUndoActionTitles().getLength());
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testVanish)
+{
+    // Given a shape that vanishes at a click, when only the speed of that is changed over UNO,
+    // then Undo brings the speed back.
+    createDeck();
+    const auto events = [this] {
+        return shape(0, 2).queryThrow<document::XEventsSupplier>()->getEvents();
+    };
+    const auto vanish = [](presentation::AnimationSpeed eSpeed) {
+        return uno::Any(uno::Sequence<beans::PropertyValue>{
+            comphelper::makePropertyValue(u"EventType"_ustr, u"Presentation"_ustr),
+            comphelper::makePropertyValue(u"ClickAction"_ustr, presentation::ClickAction_VANISH),
+            comphelper::makePropertyValue(u"Effect"_ustr,
+                                          presentation::AnimationEffect_FADE_FROM_LEFT),
+            comphelper::makePropertyValue(u"Speed"_ustr, eSpeed) });
+    };
+    const auto speed = [&events] {
+        uno::Sequence<beans::PropertyValue> aEvent;
+        events()->getByName(u"OnClick"_ustr) >>= aEvent;
+        presentation::AnimationSpeed eSpeed = presentation::AnimationSpeed_MEDIUM;
+        for (const beans::PropertyValue& rValue : aEvent)
+            if (rValue.Name == "Speed")
+                rValue.Value >>= eSpeed;
+        return eSpeed;
+    };
+    events()->replaceByName(u"OnClick"_ustr, vanish(presentation::AnimationSpeed_SLOW));
+    undoManager()->clear();
+
+    call([&] { events()->replaceByName(u"OnClick"_ustr, vanish(presentation::AnimationSpeed_FAST)); });
+    CPPUNIT_ASSERT(speed() == presentation::AnimationSpeed_FAST);
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), undoManager()->getAllUndoActionTitles().getLength());
+    undoManager()->undo();
+    CPPUNIT_ASSERT(speed() == presentation::AnimationSpeed_SLOW);
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testMasterBackgroundInDraw)
+{
+    // Given a drawing and a step of the user, when the background of the master page is changed
+    // over UNO, then Undo takes that back and not the step of the user.
+    createSdDrawDoc();
+    auto xRect = add(page(0), u"RectangleShape"_ustr, { 100, 100 }, { 1000, 1000 });
+    undoManager()->clear();
+    page(0)->remove(xRect.queryThrow<drawing::XShape>());
+    uno::Reference<drawing::XDrawPage> xMaster(
+        mxComponent.queryThrow<drawing::XMasterPagesSupplier>()->getMasterPages()->getByIndex(0),
+        uno::UNO_QUERY_THROW);
+    const auto color = [&xMaster] {
+        uno::Reference<beans::XPropertySet> xGround(
+            xMaster.queryThrow<beans::XPropertySet>()->getPropertyValue(u"Background"_ustr),
+            uno::UNO_QUERY_THROW);
+        return std::pair(xGround->getPropertyValue(u"FillStyle"_ustr).get<drawing::FillStyle>(),
+                         xGround->getPropertyValue(u"FillColor"_ustr).get<sal_Int32>());
+    };
+    const auto aBefore = color();
+
+    call([&] {
+        uno::Reference<beans::XPropertySet> xGround(
+            mxComponent.queryThrow<lang::XMultiServiceFactory>()->createInstance(
+                u"com.sun.star.drawing.Background"_ustr),
+            uno::UNO_QUERY_THROW);
+        xGround->setPropertyValue(u"FillStyle"_ustr, uno::Any(drawing::FillStyle_SOLID));
+        xGround->setPropertyValue(u"FillColor"_ustr, uno::Any(sal_Int32(0x123456)));
+        xMaster.queryThrow<beans::XPropertySet>()->setPropertyValue(u"Background"_ustr,
+                                                                    uno::Any(xGround));
+    });
+    const auto aAfter = color();
+    CPPUNIT_ASSERT(aBefore != aAfter);
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(2), undoManager()->getAllUndoActionTitles().getLength());
+    undoManager()->undo();
+    CPPUNIT_ASSERT(aBefore == color());
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), page(0)->getCount());
+    undoManager()->redo();
+    CPPUNIT_ASSERT(aAfter == color());
+}
+
 CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testOff)
 {
     // Given nobody has asked for it, or no undo context is open, when an object is changed over

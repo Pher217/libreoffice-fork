@@ -17,8 +17,9 @@
 #include <com/sun/star/animations/XCommand.hpp>
 #include <com/sun/star/animations/XIterateContainer.hpp>
 #include <com/sun/star/animations/XTransitionFilter.hpp>
-#include <com/sun/star/container/XEnumerationAccess.hpp>
+#include <com/sun/star/beans/NamedValue.hpp>
 
+#include <animations/animationnodehelper.hxx>
 #include <CustomAnimationCloner.hxx>
 #include <CustomAnimationEffect.hxx>
 #include <anminfo.hxx>
@@ -36,7 +37,9 @@
 #include <sfx2/dispatch.hxx>
 #include <sfx2/viewfrm.hxx>
 
+#include <algorithm>
 #include <optional>
+#include <vector>
 
 using namespace css;
 using namespace css::animations;
@@ -246,10 +249,31 @@ bool isSameAs(const Reference<XAnimationNode>& rOne, const Reference<XAnimationN
     return xOne.is() == xOther.is() && (!xOne.is() || rCompare(*xOne, *xOther));
 }
 
-bool isSameTree(const Reference<XAnimationNode>& rOne, const Reference<XAnimationNode>& rOther)
+typedef std::vector<Reference<XAnimationNode>> Nodes;
+
+/// The user data may tell of another node; that is the same one if it has the same place.
+bool isSameUserData(const uno::Sequence<beans::NamedValue>& rOne, const Nodes& rOneNodes,
+                    const uno::Sequence<beans::NamedValue>& rOther, const Nodes& rOtherNodes)
 {
-    if (!rOne.is() || !rOther.is())
-        return rOne.is() == rOther.is();
+    const auto getPlace = [](const Nodes& rNodes, const Reference<XAnimationNode>& rNode) {
+        return std::find(rNodes.begin(), rNodes.end(), rNode) - rNodes.begin();
+    };
+    return std::equal(
+        rOne.begin(), rOne.end(), rOther.begin(), rOther.end(),
+        [&](const beans::NamedValue& rLeft, const beans::NamedValue& rRight) {
+            const Reference<XAnimationNode> xLeft(rLeft.Value, UNO_QUERY);
+            const Reference<XAnimationNode> xRight(rRight.Value, UNO_QUERY);
+            return rLeft.Name == rRight.Name
+                   && (xLeft.is() && xRight.is()
+                           ? getPlace(rOneNodes, xLeft) == getPlace(rOtherNodes, xRight)
+                           : rLeft.Value == rRight.Value);
+        });
+}
+
+/// Without the nodes inside of them.
+bool isSameNode(const Reference<XAnimationNode>& rOne, const Nodes& rOneNodes,
+                const Reference<XAnimationNode>& rOther, const Nodes& rOtherNodes)
+{
     XAnimationNode& a = *rOne;
     XAnimationNode& b = *rOther;
     if (a.getType() != b.getType() || a.getBegin() != b.getBegin()
@@ -259,7 +283,8 @@ bool isSameTree(const Reference<XAnimationNode>& rOne, const Reference<XAnimatio
         || a.getFillDefault() != b.getFillDefault() || a.getRestart() != b.getRestart()
         || a.getRestartDefault() != b.getRestartDefault()
         || a.getAcceleration() != b.getAcceleration() || a.getDecelerate() != b.getDecelerate()
-        || a.getAutoReverse() != b.getAutoReverse() || a.getUserData() != b.getUserData())
+        || a.getAutoReverse() != b.getAutoReverse()
+        || !isSameUserData(a.getUserData(), rOneNodes, b.getUserData(), rOtherNodes))
         return false;
     if (!isSameAs<XAnimate>(rOne, rOther, [](XAnimate& c, XAnimate& d) {
             return c.getTarget() == d.getTarget() && c.getSubItem() == d.getSubItem()
@@ -272,60 +297,69 @@ bool isSameTree(const Reference<XAnimationNode>& rOne, const Reference<XAnimatio
                    && c.getFormula() == d.getFormula();
         }))
         return false;
-    if (!isSameAs<XAnimateColor>(rOne, rOther,
-                                 [](XAnimateColor& c, XAnimateColor& d) {
-                                     return c.getColorInterpolation() == d.getColorInterpolation()
-                                            && c.getDirection() == d.getDirection();
-                                 })
-        || !isSameAs<XAnimateMotion>(rOne, rOther,
-                                     [](XAnimateMotion& c, XAnimateMotion& d) {
-                                         return c.getPath() == d.getPath()
-                                                && c.getOrigin() == d.getOrigin();
-                                     })
-        || !isSameAs<XAnimateTransform>(rOne, rOther,
-                                        [](XAnimateTransform& c, XAnimateTransform& d) {
-                                            return c.getTransformType() == d.getTransformType();
-                                        })
-        || !isSameAs<XTransitionFilter>(rOne, rOther,
-                                        [](XTransitionFilter& c, XTransitionFilter& d) {
-                                            return c.getTransition() == d.getTransition()
-                                                   && c.getSubtype() == d.getSubtype()
-                                                   && c.getMode() == d.getMode()
-                                                   && c.getDirection() == d.getDirection()
-                                                   && c.getFadeColor() == d.getFadeColor();
-                                        })
-        || !isSameAs<XAudio>(rOne, rOther,
-                             [](XAudio& c, XAudio& d) {
-                                 return c.getSource() == d.getSource()
-                                        && c.getVolume() == d.getVolume()
-                                        && c.getHideDuringShow() == d.getHideDuringShow()
-                                        && c.getNarration() == d.getNarration();
-                             })
-        || !isSameAs<XCommand>(rOne, rOther,
-                               [](XCommand& c, XCommand& d) {
-                                   return c.getTarget() == d.getTarget()
-                                          && c.getCommand() == d.getCommand()
-                                          && c.getParameter() == d.getParameter();
+    return isSameAs<XAnimateColor>(rOne, rOther,
+                                   [](XAnimateColor& c, XAnimateColor& d) {
+                                       return c.getColorInterpolation() == d.getColorInterpolation()
+                                              && c.getDirection() == d.getDirection();
+                                   })
+           && isSameAs<XAnimateMotion>(rOne, rOther,
+                                       [](XAnimateMotion& c, XAnimateMotion& d) {
+                                           return c.getPath() == d.getPath()
+                                                  && c.getOrigin() == d.getOrigin();
+                                       })
+           && isSameAs<XAnimateTransform>(rOne, rOther,
+                                          [](XAnimateTransform& c, XAnimateTransform& d) {
+                                              return c.getTransformType() == d.getTransformType();
+                                          })
+           && isSameAs<XTransitionFilter>(rOne, rOther,
+                                          [](XTransitionFilter& c, XTransitionFilter& d) {
+                                              return c.getTransition() == d.getTransition()
+                                                     && c.getSubtype() == d.getSubtype()
+                                                     && c.getMode() == d.getMode()
+                                                     && c.getDirection() == d.getDirection()
+                                                     && c.getFadeColor() == d.getFadeColor();
+                                          })
+           && isSameAs<XAudio>(rOne, rOther,
+                               [](XAudio& c, XAudio& d) {
+                                   return c.getSource() == d.getSource()
+                                          && c.getVolume() == d.getVolume()
+                                          && c.getHideDuringShow() == d.getHideDuringShow()
+                                          && c.getNarration() == d.getNarration();
                                })
-        || !isSameAs<XIterateContainer>(rOne, rOther, [](XIterateContainer& c,
-                                                         XIterateContainer& d) {
-               return c.getTarget() == d.getTarget() && c.getSubItem() == d.getSubItem()
-                      && c.getIterateType() == d.getIterateType()
-                      && c.getIterateInterval() == d.getIterateInterval();
-           }))
-        return false;
-    return isSameAs<container::XEnumerationAccess>(
-        rOne, rOther, [](container::XEnumerationAccess& c, container::XEnumerationAccess& d) {
-            const Reference<container::XEnumeration> xOne = c.createEnumeration();
-            const Reference<container::XEnumeration> xOther = d.createEnumeration();
-            while (xOne->hasMoreElements() && xOther->hasMoreElements())
-            {
-                if (!isSameTree(Reference<XAnimationNode>(xOne->nextElement(), UNO_QUERY),
-                                Reference<XAnimationNode>(xOther->nextElement(), UNO_QUERY)))
-                    return false;
-            }
-            return !xOne->hasMoreElements() && !xOther->hasMoreElements();
-        });
+           && isSameAs<XCommand>(rOne, rOther,
+                                 [](XCommand& c, XCommand& d) {
+                                     return c.getTarget() == d.getTarget()
+                                            && c.getCommand() == d.getCommand()
+                                            && c.getParameter() == d.getParameter();
+                                 })
+           && isSameAs<XIterateContainer>(rOne, rOther, [](XIterateContainer& c,
+                                                           XIterateContainer& d) {
+                 return c.getTarget() == d.getTarget() && c.getSubItem() == d.getSubItem()
+                        && c.getIterateType() == d.getIterateType()
+                        && c.getIterateInterval() == d.getIterateInterval();
+             });
+}
+
+bool isSameTree(const Reference<XAnimationNode>& rOne, const Reference<XAnimationNode>& rOther)
+{
+    if (!rOne.is() || !rOther.is())
+        return rOne.is() == rOther.is();
+    Nodes aOne;
+    Nodes aOther;
+    anim::create_deep_vector(rOne, aOne);
+    anim::create_deep_vector(rOther, aOther);
+    // Nodes in one order, of the same types and with as many inside, are the same tree.
+    const auto countInside = [](const Reference<XAnimationNode>& rNode) {
+        Nodes aInside;
+        anim::create_deep_vector(rNode, aInside);
+        return aInside.size();
+    };
+    return std::equal(aOne.begin(), aOne.end(), aOther.begin(), aOther.end(),
+                      [&](const Reference<XAnimationNode>& rLeft,
+                          const Reference<XAnimationNode>& rRight) {
+                          return countInside(rLeft) == countInside(rRight)
+                                 && isSameNode(rLeft, aOne, rRight, aOther);
+                      });
 }
 
 class UndoUnoAnimation final : public SdUndoAction, public svx::UnoUndoState
@@ -452,6 +486,11 @@ private:
                && pOne->mbIsMovie == pOther->mbIsMovie && pOne->maSoundFile == pOther->maSoundFile
                && pOne->mbSoundOn == pOther->mbSoundOn && pOne->mbPlayFull == pOther->mbPlayFull
                && pOne->meClickAction == pOther->meClickAction && pOne->mnVerb == pOther->mnVerb
+               && pOne->meSecondEffect == pOther->meSecondEffect
+               && pOne->meSecondSpeed == pOther->meSecondSpeed
+               && pOne->maSecondSoundFile == pOther->maSecondSoundFile
+               && pOne->mbSecondSoundOn == pOther->mbSecondSoundOn
+               && pOne->mbSecondPlayFull == pOther->mbSecondPlayFull
                && pOne->GetBookmark() == pOther->GetBookmark();
     }
 

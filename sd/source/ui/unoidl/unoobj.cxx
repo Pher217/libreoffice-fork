@@ -1089,6 +1089,8 @@ class SdUnoEventsAccess : public cppu::WeakImplHelper< css::container::XNameRepl
 {
 private:
     SdXShape*   mpShape;
+    /// Keeps mpShape alive: a script may let the shape go before its events.
+    rtl::Reference<SvxShape> mxShape;
 
 public:
     explicit SdUnoEventsAccess(SdXShape* pShape) noexcept;
@@ -1135,6 +1137,7 @@ constexpr OUString gaStrScript( u"Script"_ustr );
 
 SdUnoEventsAccess::SdUnoEventsAccess( SdXShape* pShape ) noexcept
   : mpShape( pShape )
+  , mxShape( pShape->mpShape )
 {
 }
 
