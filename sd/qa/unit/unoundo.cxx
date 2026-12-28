@@ -102,6 +102,7 @@ protected:
         uno::Reference<table::XTable> xTable(table(), uno::UNO_QUERY_THROW);
         xTable->getRows()->insertByIndex(0, 1);
         xTable->getColumns()->insertByIndex(0, 1);
+        table()->getCellByPosition(1, 0).queryThrow<text::XTextRange>()->setString(u"beta"_ustr);
         uno::Reference<drawing::XShapes> xMembers = drawing::ShapeCollection::create(
             comphelper::getProcessComponentContext());
         for (sal_Int32 nX : { 1000, 4000 })

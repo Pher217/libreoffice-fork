@@ -317,13 +317,6 @@ sal_uInt16 getGluePointCount(const SdrObjGeoData& rGeo)
     return rGeo.moGluePoints ? rGeo.moGluePoints->GetCount() : 0;
 }
 
-/// Tables keep their texts in the cells, which have undo actions of their own.
-SdrTextObj* getTextObject(SdrObject& rObject)
-{
-    if (dynamic_cast<sdr::table::SdrTableObj*>(&rObject))
-        return nullptr;
-    return DynCastSdrTextObj(&rObject);
-}
 }
 
 std::unique_ptr<SdrUndoUnoObject::State> SdrUndoUnoObject::getState(SdrObject& rObject)
@@ -339,7 +332,8 @@ std::unique_ptr<SdrUndoUnoObject::State> SdrUndoUnoObject::getState(SdrObject& r
         pState->moItems.emplace(rObject.GetMergedItemSet());
         pState->mxStyle = rObject.GetStyleSheet();
     }
-    if (SdrTextObj* pText = getTextObject(rObject))
+    // Of a table these are its cells: what is set for the table is written into all of them.
+    if (SdrTextObj* pText = DynCastSdrTextObj(&rObject))
     {
         for (sal_Int32 i = 0; i < pText->getTextCount(); ++i)
         {
@@ -411,6 +405,7 @@ void SdrUndoUnoObject::setState(SdrObject& rObject, const State& rState)
     for (const auto & [ rChild, rChildState ] : rState.maChildren)
         setState(*rChild, *rChildState);
 
+    auto pTable = dynamic_cast<sdr::table::SdrTableObj*>(&rObject);
     if (rState.moItems)
     {
         SfxStyleSheet* pStyle = rState.mxStyle.get();
@@ -420,7 +415,8 @@ void SdrUndoUnoObject::setState(SdrObject& rObject, const State& rState)
             if (!pStyle || (pPool && pPool->Find(pStyle->GetName(), pStyle->GetFamily())))
                 rObject.SetStyleSheet(pStyle, true);
         }
-        if (rObject.GetMergedItemSet() != *rState.moItems)
+        // A table would write them into all of its cells; it gets them below.
+        if (!pTable && rObject.GetMergedItemSet() != *rState.moItems)
         {
             sdr::properties::ItemChangeBroadcaster aItemChange(rObject);
             // One by one: all at once would lose the direction of the text and with it the size,
@@ -440,7 +436,7 @@ void SdrUndoUnoObject::setState(SdrObject& rObject, const State& rState)
 
     rObject.SetEmptyPresObj(rState.mbEmpty);
     rObject.SetCustomPromptText(rState.maPrompt);
-    if (SdrTextObj* pText = getTextObject(rObject))
+    if (SdrTextObj* pText = DynCastSdrTextObj(&rObject))
     {
         for (size_t i = 0; i < rState.maTexts.size(); ++i)
         {
@@ -452,6 +448,8 @@ void SdrUndoUnoObject::setState(SdrObject& rObject, const State& rState)
             if (pNow && rThen ? *pNow == *rThen : !pNow && !rThen)
                 continue;
             pText->NbcSetOutlinerParaObjectForText(rThen, pOne);
+            if (auto pCell = dynamic_cast<sdr::table::Cell*>(pOne))
+                pCell->RenewText();
         }
         // Not getUnoShape: that would make one.
         const uno::Reference<drawing::XShape> xShape(rObject.getWeakUnoShape());
@@ -472,7 +470,6 @@ void SdrUndoUnoObject::setState(SdrObject& rObject, const State& rState)
     if (aGrabBag != rState.maGrabBag)
         rObject.SetGrabBagItem(rState.maGrabBag);
 
-    auto pTable = dynamic_cast<sdr::table::SdrTableObj*>(&rObject);
     if (pTable)
     {
         pTable->uno_lock();
