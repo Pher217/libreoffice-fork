@@ -12,6 +12,8 @@
 #include <com/sun/star/frame/XModel.hpp>
 #include <com/sun/star/text/XTextDocument.hpp>
 #include <com/sun/star/text/XTextSectionsSupplier.hpp>
+#include <com/sun/star/text/XTextTable.hpp>
+#include <com/sun/star/text/XTextTablesSupplier.hpp>
 #include <com/sun/star/text/XTextViewCursorSupplier.hpp>
 
 #include <editeng/wghtitem.hxx>
@@ -29,6 +31,7 @@
 #include <fchrfmt.hxx>
 #include <ndtxt.hxx>
 #include <itabenum.hxx>
+#include <swmodule.hxx>
 
 namespace
 {
@@ -542,6 +545,333 @@ CPPUNIT_TEST_FIXTURE(Test, testRejectInsertedSectionAtCellEnd)
     CPPUNIT_ASSERT_EQUAL(sal_Int32(0), xSections->getCount());
     CPPUNIT_ASSERT_EQUAL(nNodes, pDoc->GetNodes().Count());
     CPPUNIT_ASSERT_EQUAL(u"Cell"_ustr, xCell->getString());
+}
+
+/// Inserts a table while recording changes. The text behind it is a change of another author.
+class TrackedTableTest : public Test
+{
+protected:
+    SwWrtShell* m_pWrtShell = nullptr;
+    SwRedlineTable* m_pRedlines = nullptr;
+    uno::Reference<container::XIndexAccess> m_xTables;
+    OUString m_aTextBefore;
+    bool m_bInSection = false;
+
+    /// With bInSection, the tracked change is a section that starts with the table.
+    void insertTrackedTable(const OUString& rTextBefore, bool bInSection = false)
+    {
+        createSwDoc();
+        SwModule* pModule = SwModule::get();
+        comphelper::ScopeGuard g(
+            [pModule] { pModule->SetRedlineAuthor(SwResId(STR_REDLINE_UNKNOWN_AUTHOR)); });
+        m_pWrtShell = getSwDocShell()->GetWrtShell();
+        m_pRedlines = &getSwDocShell()->GetDoc()->getIDocumentRedlineAccess().GetRedlineTable();
+        m_aTextBefore = rTextBefore;
+        if (!m_aTextBefore.isEmpty())
+        {
+            m_pWrtShell->Insert(m_aTextBefore);
+            m_pWrtShell->SplitNode();
+        }
+        dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+        pModule->SetRedlineAuthor(u"Alice"_ustr);
+        m_bInSection = bInSection;
+        if (m_bInSection)
+        {
+            uno::Reference<lang::XMultiServiceFactory> xFactory(mxComponent, uno::UNO_QUERY);
+            uno::Reference<text::XTextContent> xSection(
+                xFactory->createInstance(u"com.sun.star.text.TextSection"_ustr), uno::UNO_QUERY);
+            uno::Reference<text::XTextDocument> xTextDocument(mxComponent, uno::UNO_QUERY);
+            uno::Reference<text::XText> xText = xTextDocument->getText();
+            xText->insertTextContent(xText->getEnd(), xSection, /*bAbsorb=*/false);
+            m_pWrtShell->SttEndDoc(/*bStt=*/true);
+        }
+        m_pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/2,
+                                 /*nCols=*/2);
+        uno::Reference<text::XTextTablesSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+        m_xTables.set(xSupplier->getTextTables(), uno::UNO_QUERY);
+        getFirstCell()->setString(u"A1"_ustr);
+        m_pWrtShell->SttEndDoc(/*bStt=*/false);
+        pModule->SetRedlineAuthor(u"Bob"_ustr);
+        m_pWrtShell->Insert(u"After"_ustr);
+        checkInserted();
+    }
+
+    uno::Reference<text::XTextRange> getFirstCell()
+    {
+        uno::Reference<text::XTextTable> xTable(m_xTables->getByIndex(0), uno::UNO_QUERY);
+        return uno::Reference<text::XTextRange>(xTable->getCellByName(u"A1"_ustr), uno::UNO_QUERY);
+    }
+
+    /// Goes to the next change: from the document start, from its end, or from the second cell.
+    void selectTable(int nFrom)
+    {
+        m_pWrtShell->GetCursor()->DeleteMark();
+        if (nFrom < 2)
+            m_pWrtShell->SttEndDoc(/*bStt=*/nFrom == 0);
+        else
+        {
+            const SwNode& rTableNode = (*m_pRedlines)[0]->Start()->GetNode();
+            m_pWrtShell->GetCursor()->GetPoint()->Assign(rTableNode, SwNodeOffset(5));
+        }
+        dispatchCommand(mxComponent, u".uno:NextTrackedChange"_ustr, {});
+    }
+
+    /// Selects the first change without the command.
+    void selectFromFirstCell()
+    {
+        SwPaM* pCursor = m_pWrtShell->GetCursor();
+        pCursor->DeleteMark();
+        pCursor->GetPoint()->Assign((*m_pRedlines)[0]->Start()->GetNode(), SwNodeOffset(2));
+        pCursor->SetMark();
+        *pCursor->GetPoint() = *(*m_pRedlines)[0]->End();
+    }
+
+    void checkInserted()
+    {
+        CPPUNIT_ASSERT_EQUAL(sal_Int32(1), m_xTables->getCount());
+        CPPUNIT_ASSERT_EQUAL(u"A1"_ustr, getFirstCell()->getString());
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), m_pRedlines->size());
+        const SwNode& rStartNode = (*m_pRedlines)[0]->Start()->GetNode();
+        CPPUNIT_ASSERT(m_bInSection ? rStartNode.IsSectionNode() : rStartNode.IsTableNode());
+        CPPUNIT_ASSERT_EQUAL(u"Alice"_ustr, (*m_pRedlines)[0]->GetAuthorString());
+        CPPUNIT_ASSERT_EQUAL(u"Bob"_ustr, (*m_pRedlines)[1]->GetAuthorString());
+    }
+
+    void checkRemoved()
+    {
+        CPPUNIT_ASSERT_EQUAL(sal_Int32(0), m_xTables->getCount());
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), m_pRedlines->size());
+        CPPUNIT_ASSERT_EQUAL(u"Bob"_ustr, (*m_pRedlines)[0]->GetAuthorString());
+        const int nLast = m_aTextBefore.isEmpty() ? 1 : 2;
+        CPPUNIT_ASSERT_EQUAL(nLast, getParagraphs());
+        if (nLast == 2)
+            CPPUNIT_ASSERT_EQUAL(m_aTextBefore, getParagraph(1)->getString());
+        CPPUNIT_ASSERT_EQUAL(u"After"_ustr, getParagraph(nLast)->getString());
+    }
+
+    void undoAndRedo()
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+            checkInserted();
+            dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+            checkRemoved();
+        }
+        dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+        checkInserted();
+    }
+};
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testSelectInsertedTable)
+{
+    // GIVEN a tracked table insertion with text in front, and a change of another author behind it:
+    insertTrackedTable(u"Before"_ustr);
+
+    for (int nFrom = 0; nFrom < 3; ++nFrom)
+    {
+        // WHEN going to the next change:
+        selectTable(nFrom);
+
+        // THEN only that change is selected.
+        // Without the accompanying fix in place, this test would have failed: one end of the
+        // selection was in the table, the other one where the cursor had been before.
+        const SwPaM* pCursor = m_pWrtShell->GetCursor();
+        const SwNode& rTableNode = (*m_pRedlines)[0]->Start()->GetNode();
+        CPPUNIT_ASSERT_EQUAL(rTableNode.GetIndex() + SwNodeOffset(2),
+                             pCursor->Start()->GetNodeIndex());
+        CPPUNIT_ASSERT_EQUAL(sal_Int32(0), pCursor->Start()->GetContentIndex());
+        CPPUNIT_ASSERT(*(*m_pRedlines)[0]->End() == *pCursor->End());
+    }
+}
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testNextRejectInsertedTable)
+{
+    // GIVEN a tracked table insertion with text in front, and a change of another author behind it:
+    insertTrackedTable(u"Before"_ustr);
+
+    for (int nFrom = 0; nFrom < 3; ++nFrom)
+    {
+        // WHEN going to the next change, and rejecting it:
+        selectTable(nFrom);
+        dispatchCommand(mxComponent, u".uno:RejectTrackedChange"_ustr, {});
+
+        // THEN the table is gone, the other change is not, and that can be undone and redone.
+        // Without the accompanying fix in place, this test would have failed: from the start of the
+        // document, the table was still there.
+        checkRemoved();
+        undoAndRedo();
+    }
+}
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testRejectSelectedInsertedTableAtDocStart)
+{
+    // GIVEN a document that starts with a tracked table insertion:
+    insertTrackedTable(OUString());
+
+    // WHEN it is selected from the first cell to the end of the change, and rejected:
+    selectFromFirstCell();
+    dispatchCommand(mxComponent, u".uno:RejectTrackedChange"_ustr, {});
+
+    // THEN the table is gone, the other change is not, and that can be undone and redone.
+    // Without the accompanying fix in place, this test would have crashed in Undo: the start node
+    // of the table was not part of the deleted range, and the table was not restored.
+    checkRemoved();
+    undoAndRedo();
+}
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testNextRejectInsertedTableAtDocStart)
+{
+    // GIVEN a document that starts with a tracked table insertion:
+    insertTrackedTable(OUString());
+
+    for (int nFrom = 1; nFrom < 3; ++nFrom)
+    {
+        // WHEN going to the next change, and rejecting it:
+        selectTable(nFrom);
+        // Without the accompanying fix in place, this test would have failed: the end of the
+        // selection was where the cursor had been before.
+        CPPUNIT_ASSERT(m_pWrtShell->GetCursor()->Start()->GetNode().FindTableNode());
+        CPPUNIT_ASSERT(*(*m_pRedlines)[0]->End() == *m_pWrtShell->GetCursor()->End());
+        dispatchCommand(mxComponent, u".uno:RejectTrackedChange"_ustr, {});
+
+        // THEN the table is gone, the other change is not, and that can be undone and redone:
+        checkRemoved();
+        undoAndRedo();
+    }
+}
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testNextAcceptInsertedTableAtDocStart)
+{
+    // GIVEN a document that starts with a tracked table insertion:
+    insertTrackedTable(OUString());
+
+    // WHEN the change is selected and accepted:
+    selectTable(1);
+    dispatchCommand(mxComponent, u".uno:AcceptTrackedChange"_ustr, {});
+
+    // THEN the table is still there, and only the other change is left:
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), m_xTables->getCount());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), m_pRedlines->size());
+    CPPUNIT_ASSERT_EQUAL(u"Bob"_ustr, (*m_pRedlines)[0]->GetAuthorString());
+
+    // AND that can be undone:
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    checkInserted();
+}
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testNextDeleteInsertedTableAtDocStart)
+{
+    // GIVEN a selected tracked table insertion at the start, and changes are not recorded anymore:
+    insertTrackedTable(OUString());
+    selectTable(1);
+    dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+
+    // WHEN the selection is deleted:
+    dispatchCommand(mxComponent, u".uno:Delete"_ustr, {});
+
+    // THEN the table is gone, the other change is not, and that can be undone and redone.
+    // Without the accompanying fix in place, this test would have failed: the text behind the table
+    // was deleted, too.
+    checkRemoved();
+    undoAndRedo();
+}
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testCopySelectedInsertedTableAtDocStart)
+{
+    // GIVEN a tracked table insertion, selected from its first cell to the end of the change:
+    insertTrackedTable(OUString());
+    selectFromFirstCell();
+
+    // WHEN it is copied, and pasted at the end of the document:
+    dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+    m_pWrtShell->GetCursor()->DeleteMark();
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    // Without the accompanying fix in place, this test would have crashed here: the cells were
+    // copied without the start node of the table.
+    dispatchCommand(mxComponent, u".uno:Paste"_ustr, {});
+
+    // THEN the table is there twice, and that can be undone and redone:
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(2), m_xTables->getCount());
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), m_xTables->getCount());
+    dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(2), m_xTables->getCount());
+}
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testNextInsertedSectionWithTable)
+{
+    // GIVEN a document that starts with a tracked section insertion, which starts with a table:
+    insertTrackedTable(OUString(), /*bInSection=*/true);
+
+    for (const OUString& rCommand : { u".uno:RejectTrackedChange"_ustr, u".uno:Delete"_ustr })
+    {
+        // WHEN the change is selected, and rejected or deleted without recording that:
+        selectTable(1);
+        const bool bDelete = rCommand == ".uno:Delete";
+        if (bDelete)
+            dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+        dispatchCommand(mxComponent, rCommand, {});
+
+        // THEN the section is gone with the table, and that can be undone and redone.
+        // Without the accompanying fix in place, this test would have crashed.
+        checkRemoved();
+        undoAndRedo();
+    }
+}
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testNextInsertedTableInProtectedSection)
+{
+    // GIVEN a tracked table insertion at the start of a section, which was protected afterwards:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    m_pWrtShell->Insert(u"Before"_ustr);
+    m_pWrtShell->SplitNode();
+    uno::Reference<lang::XMultiServiceFactory> xFactory(mxComponent, uno::UNO_QUERY);
+    uno::Reference<text::XTextContent> xSection(
+        xFactory->createInstance(u"com.sun.star.text.TextSection"_ustr), uno::UNO_QUERY);
+    uno::Reference<text::XTextDocument> xTextDocument(mxComponent, uno::UNO_QUERY);
+    uno::Reference<text::XText> xText = xTextDocument->getText();
+    xText->insertTextContent(xText->getEnd(), xSection, /*bAbsorb=*/false);
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->Down(/*bSelect=*/false);
+    dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+    m_pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/2,
+                             /*nCols=*/2);
+    uno::Reference<beans::XPropertySet> xSectionProps(xSection, uno::UNO_QUERY);
+    xSectionProps->setPropertyValue(u"IsProtected"_ustr, uno::Any(true));
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+
+    // WHEN going to the next change:
+    dispatchCommand(mxComponent, u".uno:NextTrackedChange"_ustr, {});
+
+    // THEN the content of the protected section is not selected:
+    CPPUNIT_ASSERT(!m_pWrtShell->HasSelection());
+}
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testDeleteFromFirstCellToBehindTable)
+{
+    // GIVEN a table without any tracked change, and a selection from its first cell to behind it:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    m_pWrtShell->Insert(u"Before"_ustr);
+    m_pWrtShell->SplitNode();
+    m_pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/2,
+                             /*nCols=*/2);
+    uno::Reference<text::XTextTablesSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+    m_xTables.set(xSupplier->getTextTables(), uno::UNO_QUERY);
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    SwPaM* pCursor = m_pWrtShell->GetCursor();
+    pCursor->SetMark();
+    pCursor->GetMark()->Assign(pCursor->GetPoint()->GetNode(), SwNodeOffset(-12));
+    CPPUNIT_ASSERT(pCursor->GetMark()->GetNode().FindTableNode());
+
+    // WHEN it is deleted, THEN the table is gone, and Undo gets it back:
+    dispatchCommand(mxComponent, u".uno:Delete"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), m_xTables->getCount());
+    // Without the accompanying fix in place, this test would have crashed here.
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), m_xTables->getCount());
 }
 }
 

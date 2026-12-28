@@ -2602,10 +2602,40 @@ const SwRangeRedline* SwCursorShell::SelNextRedline()
         pFnd = GetDoc()->getIDocumentRedlineAccess().SelNextRedline( *m_pCurrentCursor );
     }
 
-    if( pFnd && !m_pCurrentCursor->IsInProtectTable() && !m_pCurrentCursor->IsSelOvr() )
+    // A change can start with a table and end behind it. IsSelOvr() does not allow that selection by
+    // default, and would only move back the point, so something else than the change would be
+    // selected. Allow it, but only for the whole change.
+    SwCursorSelOverFlags eFlags = SwCursorSelOverFlags::CheckNodeSection
+                                  | SwCursorSelOverFlags::Toggle | SwCursorSelOverFlags::ChangePos;
+    std::optional<SwPosition> oOldMark;
+    if( pFnd && !m_pCurrentCursor->GetPoint()->GetNode().FindTableNode() )
+    {
+        SwPosition& rMark = *m_pCurrentCursor->GetMark();
+        const SwTableNode* pTableNd = rMark.GetNode().FindTableNode();
+        if( pTableNd && pFnd->Start()->GetNode() <= *pTableNd )
+        {
+            SwPosition aStart( *pFnd->Start() );
+            SwNodeIndex aFirst( aStart.GetNode() );
+            // not if the first cell starts with a hidden or protected section
+            if( aStart.GetNode().IsContentNode()
+                || ( SwNodes::GoNextSection( &aStart )
+                     && SwNodes::GoNext( &aFirst ) == &aStart.GetNode() ) )
+            {
+                oOldMark = rMark;
+                rMark = aStart;
+                eFlags |= SwCursorSelOverFlags::MarkInTable;
+            }
+        }
+    }
+
+    if( pFnd && !m_pCurrentCursor->IsInProtectTable() && !m_pCurrentCursor->IsSelOvr( eFlags ) )
         UpdateCursor( SwCursorShell::SCROLLWIN|SwCursorShell::CHKRANGE|SwCursorShell::READONLY);
     else
+    {
         pFnd = nullptr;
+        if( oOldMark && m_pCurrentCursor->HasMark() )
+            *m_pCurrentCursor->GetMark() = *oOldMark;
+    }
     return pFnd;
 }
 

@@ -1144,6 +1144,16 @@ namespace
                 if( !pRStt->GetContentIndex() && pRStt->GetNodeIndex() ==
                     pStart->GetNodeIndex() - 1 )
                     *pStart = *pRStt;
+                else if (pRStt->GetNode().IsStartNode()
+                         && pRStt->GetNode().EndOfSectionIndex() < pEnd->GetNodeIndex())
+                {
+                    // a table: its content starts behind the start node of the first cell,
+                    // and a selection that ends behind the table covers all of it;
+                    // the same for a section that starts with a table
+                    SwNodeIndex aFirst(pRStt->GetNode());
+                    if (SwNodes::GoNext(&aFirst) == &pStart->GetNode())
+                        *pStart = *pRStt;
+                }
             }
         }
         if( pEnd->GetNode().IsContentNode() &&

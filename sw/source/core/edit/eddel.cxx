@@ -21,6 +21,7 @@
 #include <doc.hxx>
 #include <IDocumentUndoRedo.hxx>
 #include <IDocumentContentOperations.hxx>
+#include <edimp.hxx>
 #include <editsh.hxx>
 #include <pam.hxx>
 #include <swundo.hxx>
@@ -32,6 +33,25 @@
 
 #include <strings.hrc>
 #include <vector>
+
+SwNode* sw::FindTableAtSelectionStart(const SwPaM& rPam)
+{
+    auto [pStart, pEnd] = rPam.StartEnd(); // SwPosition*
+    SwNode* pRet = nullptr;
+    if (pStart->GetContentIndex() != 0)
+        return pRet;
+    SwStartNode* pNode = pStart->GetNode().FindTableNode();
+    while (pNode && pNode->EndOfSectionIndex() < pEnd->GetNodeIndex())
+    {
+        SwNodeIndex aFirst(*pNode);
+        if (SwNodes::GoNext(&aFirst) != &pStart->GetNode())
+            break;
+        if (pNode->IsTableNode() || pNode->IsSectionNode())
+            pRet = pNode;
+        pNode = pNode->StartOfSectionNode();
+    }
+    return pRet;
+}
 
 void SwEditShell::DeleteSel(SwPaM& rPam, bool const isArtificialSelection, bool goLeft,
                             bool* const pUndo)
@@ -116,6 +136,13 @@ void SwEditShell::DeleteSel(SwPaM& rPam, bool const isArtificialSelection, bool 
             // Selection starts at the first para of the first cell, but we
             // want to delete the table node before the first cell as well.
             pNewPam->Start()->Assign(*oSelectAll->first);
+            pPam = &*pNewPam;
+        }
+        else if (SwNode* pStartNd = sw::FindTableAtSelectionStart(rPam))
+        {
+            // The same for a selected tracked change that starts with a table.
+            pNewPam.emplace(*rPam.GetMark(), *rPam.GetPoint());
+            pNewPam->Start()->Assign(*pStartNd);
             pPam = &*pNewPam;
         }
         // delete everything
