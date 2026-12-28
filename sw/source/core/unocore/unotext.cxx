@@ -1038,6 +1038,13 @@ SwXText::getPropertyValue(
                                 *pRedline, true);
                         break;
                     }
+                    if (rOwnIndex == pRedline->End()->GetNode())
+                    {
+                        // The text ends with a section or table that belongs to the change, so there
+                        // is no paragraph behind it that could have the end of the change.
+                        aRet <<= SwXRedlinePortion::CreateRedlineProperties(
+                                *pRedline, false);
+                    }
                 }
             }
         }

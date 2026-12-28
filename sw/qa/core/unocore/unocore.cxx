@@ -27,7 +27,9 @@
 #include <unotextrange.hxx>
 #include <unotxdoc.hxx>
 #include <docsh.hxx>
+#include <IDocumentRedlineAccess.hxx>
 #include <ndtxt.hxx>
+#include <redline.hxx>
 #include <textlinebreak.hxx>
 #include <textcontentcontrol.hxx>
 #include <frmmgr.hxx>
@@ -1111,6 +1113,34 @@ CPPUNIT_TEST_FIXTURE(SwCoreUnocoreTest, testEmptyHeader)
     bIsContentEmpty = true;
     xHeaderText->getPropertyValue("IsContentEmpty") >>= bIsContentEmpty;
     CPPUNIT_ASSERT(!bIsContentEmpty);
+}
+
+CPPUNIT_TEST_FIXTURE(SwCoreUnocoreTest, testTrackedSectionAtDocEnd)
+{
+    // GIVEN a line of text, which is put into a section while recording changes, so that the
+    // document ends with the section:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"text"_ustr);
+    dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+    pWrtShell->SelAll();
+    dispatchCommand(mxComponent, u".uno:InsertSection"_ustr,
+                    { comphelper::makePropertyValue(u"RegionName"_ustr, u"Mine"_ustr) });
+    CPPUNIT_ASSERT_EQUAL(static_cast<SwRedlineTable::size_type>(1),
+                         getSwDoc()->getIDocumentRedlineAccess().GetRedlineTable().size());
+
+    // WHEN the document is saved, and opened again:
+    saveAndReload(TestFilter::ODT);
+
+    // THEN the insertion of the section is still recorded.
+    // Without the accompanying fix in place, this test would have failed with
+    // - Expected: 1
+    // - Actual  : 0
+    // i.e. the end of the change was not written, and the change was lost.
+    const SwRedlineTable& rTable = getSwDoc()->getIDocumentRedlineAccess().GetRedlineTable();
+    CPPUNIT_ASSERT_EQUAL(static_cast<SwRedlineTable::size_type>(1), rTable.size());
+    CPPUNIT_ASSERT_EQUAL(RedlineType::Insert, rTable[0]->GetType());
+    CPPUNIT_ASSERT_EQUAL(u"text"_ustr, getParagraph(1)->getString());
 }
 
 CPPUNIT_PLUGIN_IMPLEMENT();
