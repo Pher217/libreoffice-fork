@@ -1040,6 +1040,7 @@ sal_Int32 ScColorScaleEntryObj::getColor()
 
 void ScColorScaleEntryObj::setColor(sal_Int32 aColor)
 {
+    SolarMutexGuard aGuard;
     mxParent->recordUnoChange();
     getCoreObject()->SetColor(Color(ColorTransparency, aColor));
 }
@@ -1060,6 +1061,7 @@ sal_Int32 ScColorScaleEntryObj::getType()
 
 void ScColorScaleEntryObj::setType(sal_Int32 nType)
 {
+    SolarMutexGuard aGuard;
     mxParent->recordUnoChange();
     ScColorScaleEntry* pEntry = getCoreObject();
     for (ColorScaleEntryTypeApiMap const & rEntry : aColorScaleEntryTypeMap)
@@ -1090,6 +1092,7 @@ OUString ScColorScaleEntryObj::getFormula()
 
 void ScColorScaleEntryObj::setFormula(const OUString& rFormula)
 {
+    SolarMutexGuard aGuard;
     mxParent->recordUnoChange();
     ScColorScaleEntry* pEntry = getCoreObject();
     switch (pEntry->GetType())
@@ -1439,6 +1442,7 @@ sal_Int32 ScDataBarEntryObj::getType()
 
 void ScDataBarEntryObj::setType(sal_Int32 nType)
 {
+    SolarMutexGuard aGuard;
     mxParent->recordUnoChange();
     ScColorScaleEntry* pEntry = getCoreObject();
     for (DataBarEntryTypeApiMap const & rEntry : aDataBarEntryTypeMap)
@@ -1469,6 +1473,7 @@ OUString ScDataBarEntryObj::getFormula()
 
 void ScDataBarEntryObj::setFormula(const OUString& rFormula)
 {
+    SolarMutexGuard aGuard;
     mxParent->recordUnoChange();
     ScColorScaleEntry* pEntry = getCoreObject();
     switch (pEntry->GetType())
@@ -1743,6 +1748,7 @@ sal_Int32 ScIconSetEntryObj::getType()
 
 void ScIconSetEntryObj::setType(sal_Int32 nType)
 {
+    SolarMutexGuard aGuard;
     mxParent->recordUnoChange();
     // first entry is always MIN
     if (mnPos == 0)
@@ -1777,6 +1783,7 @@ OUString ScIconSetEntryObj::getFormula()
 
 void ScIconSetEntryObj::setFormula(const OUString& rFormula)
 {
+    SolarMutexGuard aGuard;
     mxParent->recordUnoChange();
     ScColorScaleEntry* pEntry = getCoreObject();
     switch (pEntry->GetType())

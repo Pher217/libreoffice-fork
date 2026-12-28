@@ -533,6 +533,44 @@ CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testEndOfCallKeepsSheetInFront)
     CPPUNIT_ASSERT_EQUAL(sal_Int32(1), undoManager()->getAllUndoActionTitles().getLength());
 }
 
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testFormatEntriesWait)
+{
+    // Given the main lock held here, when another thread sets a part of a colour scale, of data
+    // bars or of an icon set, then it has to wait: what is recorded must not change meanwhile.
+    createWorkbook(false);
+    auto xFormat = addEveryKind();
+    const auto entry = [&xFormat](sal_Int32 i, const OUString& rName) {
+        return uno::Reference<beans::XPropertySet>(xFormat->getByIndex(i), uno::UNO_QUERY_THROW)
+            ->getPropertyValue(rName);
+    };
+    uno::Sequence<uno::Reference<sheet::XColorScaleEntry>> aScale;
+    uno::Sequence<uno::Reference<sheet::XDataBarEntry>> aBar;
+    uno::Sequence<uno::Reference<sheet::XIconSetEntry>> aIcons;
+    entry(1, u"ColorScaleEntries"_ustr) >>= aScale;
+    entry(2, u"DataBarEntries"_ustr) >>= aBar;
+    entry(3, u"IconSetEntries"_ustr) >>= aIcons;
+    const std::vector<std::function<void()>> aSetters{
+        [&] { aScale[0]->setColor(1); },
+        [&] { aScale[0]->setType(sheet::ColorScaleEntryType::COLORSCALE_VALUE); },
+        [&] { aScale[0]->setFormula(u"1"_ustr); },
+        [&] { aBar[0]->setType(sheet::DataBarEntryType::DATABAR_VALUE); },
+        [&] { aBar[0]->setFormula(u"1"_ustr); },
+        [&] { aIcons[0]->setType(sheet::IconSetFormatEntry::ICONSET_VALUE); },
+        [&] { aIcons[0]->setFormula(u"1"_ustr); },
+    };
+    for (size_t i = 0; i < aSetters.size(); ++i)
+    {
+        auto aSet = std::async(std::launch::async, aSetters[i]);
+        const bool bWaited
+            = aSet.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout;
+        {
+            SolarMutexReleaser aReleaser;
+            aSet.get();
+        }
+        CPPUNIT_ASSERT_MESSAGE("setter " + std::to_string(i), bWaited);
+    }
+}
+
 CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testNoChange)
 {
     // Given steps to undo and to redo, when a call writes what is there already, then both lists
