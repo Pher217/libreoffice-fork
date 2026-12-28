@@ -45,6 +45,9 @@
 #include <svx/annotation/AnnotationEnumeration.hxx>
 #include <createunopageimpl.hxx>
 #include <unomodel.hxx>
+#include <undo/undomanager.hxx>
+#include <undo/undounostate.hxx>
+#include <unmodpg.hxx>
 #include <unopage.hxx>
 #include <svl/itemset.hxx>
 #include <svx/svdmodel.hxx>
@@ -594,6 +597,25 @@ void SAL_CALL SdGenericDrawPage::setPropertyValue( const OUString& aPropertyName
     throwIfDisposed();
 
     const SfxItemPropertyMapEntry* pEntry = mpPropSet->getPropertyMapEntry(aPropertyName);
+
+    switch( pEntry ? pEntry->nWID : -1 )
+    {
+        case WID_PAGE_LEFT:
+        case WID_PAGE_RIGHT:
+        case WID_PAGE_TOP:
+        case WID_PAGE_BOTTOM:
+        case WID_PAGE_WIDTH:
+        case WID_PAGE_HEIGHT:
+        case WID_PAGE_ORIENT:
+            sd::unoundo::allPagesChange(
+                static_cast<SdDrawDocument&>(GetPage()->getSdrModelFromSdrPage()), *GetPage());
+            break;
+        case WID_PAGE_LAYOUT:
+            sd::unoundo::layoutChanges(*GetPage());
+            break;
+        default:
+            sd::unoundo::pageChanges(*GetPage());
+    }
 
     switch( pEntry ? pEntry->nWID : -1 )
     {
@@ -1910,6 +1932,8 @@ Reference< XAnimationNode > SAL_CALL SdGenericDrawPage::getAnimationNode()
 
     SdPage *pSdPage = static_cast<SdPage*>(SvxDrawPage::mpPage);
 
+    // The caller may change any part of it.
+    sd::unoundo::animationChanges(*pSdPage);
     return pSdPage->getAnimationNode();
 }
 
@@ -2307,6 +2331,7 @@ void SAL_CALL SdDrawPage::setName( const OUString& rName )
             aName.clear();
     }
 
+    sd::unoundo::pageChanges(*GetPage());
     GetPage()->SetName( aName );
 
     sal_uInt16 nNotesPageNum = static_cast<sal_uInt16>( ( GetPage()->GetPageNum() - 1 ) >> 1 );
@@ -2314,7 +2339,10 @@ void SAL_CALL SdDrawPage::setName( const OUString& rName )
     {
         SdPage* pNotesPage = GetModel()->GetDoc()->GetSdPage( nNotesPageNum, PageKind::Notes );
         if( pNotesPage )
+        {
+            sd::unoundo::pageChanges(*pNotesPage);
             pNotesPage->SetName(aName);
+        }
     }
 
     // fake a mode change to repaint the page tab bar
@@ -2381,6 +2409,7 @@ void SAL_CALL SdDrawPage::setMasterPage( const Reference< drawing::XDrawPage >& 
     if( !(pMasterPage && pMasterPage->isValid()) )
         return;
 
+    sd::unoundo::pageChanges(*GetPage());
     SvxDrawPage::mpPage->TRG_ClearMasterPage();
 
     SdPage* pSdPage = static_cast<SdPage*>(pMasterPage->GetSdrPage());
@@ -2396,6 +2425,7 @@ void SAL_CALL SdDrawPage::setMasterPage( const Reference< drawing::XDrawPage >& 
     // set notes master also
     SdPage* pNotesPage = GetModel()->GetDoc()->GetSdPage( (SvxDrawPage::mpPage->GetPageNum()-1)>>1, PageKind::Notes );
 
+    sd::unoundo::pageChanges(*pNotesPage);
     pNotesPage->TRG_ClearMasterPage();
     sal_uInt16 nNum = SvxDrawPage::mpPage->TRG_GetMasterPage().GetPageNum() + 1;
     pNotesPage->TRG_SetMasterPage(*SvxDrawPage::mpPage->getSdrModelFromSdrPage().GetMasterPage(nNum));
@@ -2458,7 +2488,8 @@ void SAL_CALL SdDrawPage::remove( const Reference< drawing::XShape >& xShape )
     throwIfDisposed();
 
     SdrObject* pObj = SdrObject::getSdrObjectFromXShape( xShape );
-    if( pObj )
+    // Removing the object does the same, after its undo action has seen what the object was.
+    if( pObj && !svx::UnoUndoRecorder::get(pObj->getSdrModelFromSdrObject()) )
     {
         GetPage()->RemovePresObj(pObj);
         pObj->SetUserCall(nullptr);
@@ -2983,6 +3014,7 @@ void SAL_CALL SdMasterPage::setName( const OUString& rName )
     if( pDoc && pDoc->GetPageByName( rName, bOutDummy ) != SDRPAGE_NOTFOUND )
         return; // throw Exception ?
 
+    sd::unoundo::pageChanges(*GetPage());
     GetPage()->SetName( rName );
 
     if( pDoc )
@@ -2990,6 +3022,9 @@ void SAL_CALL SdMasterPage::setName( const OUString& rName )
         // tdf#164463 we need to pass a copy of the LayoutName here, a
         // reference means it can get updated to rName during the function.
         OUString aOldPageLayoutName = GetPage()->GetLayoutName();
+        if (svx::UnoUndoRecorder::get(*pDoc))
+            pDoc->GetUndoManager()->AddUndoAction(
+                std::make_unique<RenameLayoutTemplateUndoAction>(*pDoc, aOldPageLayoutName, rName));
         pDoc->RenameLayoutTemplate(aOldPageLayoutName, rName);
     }
 
@@ -3058,7 +3093,8 @@ void SAL_CALL SdMasterPage::remove( const Reference< drawing::XShape >& xShape )
     throwIfDisposed();
 
     SdrObject* pObj = SdrObject::getSdrObjectFromXShape( xShape );
-    if( pObj && GetPage()->IsPresObj( pObj ) )
+    if( pObj && GetPage()->IsPresObj( pObj )
+        && !svx::UnoUndoRecorder::get(pObj->getSdrModelFromSdrObject()) )
         GetPage()->RemovePresObj(pObj);
 
     SdGenericDrawPage::remove( xShape );

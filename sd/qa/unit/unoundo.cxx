@@ -1,0 +1,431 @@
+/* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4; fill-column: 100 -*- */
+/*
+ * This file is part of the LibreOffice project.
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ */
+
+#include "sdmodeltestbase.hxx"
+
+#include <com/sun/star/animations/XAnimationNodeSupplier.hpp>
+#include <com/sun/star/container/XEnumerationAccess.hpp>
+#include <com/sun/star/drawing/FillStyle.hpp>
+#include <com/sun/star/drawing/ShapeCollection.hpp>
+#include <com/sun/star/drawing/XDrawPageDuplicator.hpp>
+#include <com/sun/star/drawing/XMasterPagesSupplier.hpp>
+#include <com/sun/star/drawing/XShapeGrouper.hpp>
+#include <com/sun/star/frame/XStorable.hpp>
+#include <com/sun/star/presentation/AnimationEffect.hpp>
+#include <com/sun/star/presentation/ClickAction.hpp>
+#include <com/sun/star/presentation/XPresentationPage.hpp>
+#include <com/sun/star/style/XStyleFamiliesSupplier.hpp>
+#include <com/sun/star/table/XTable.hpp>
+#include <com/sun/star/util/XReplaceable.hpp>
+
+#include <comphelper/processfactory.hxx>
+#include <comphelper/propertyvalue.hxx>
+#include <tools/stream.hxx>
+
+#include <functional>
+
+using namespace css;
+
+namespace
+{
+/// Undo for changes over UNO, recorded with the document property RecordUnoUndo.
+class SdUnoUndoTest : public SdModelTestBase
+{
+public:
+    SdUnoUndoTest()
+        : SdModelTestBase(u"/sd/qa/unit/data/"_ustr)
+    {
+    }
+
+protected:
+    uno::Reference<drawing::XDrawPages> pages()
+    {
+        return mxComponent.queryThrow<drawing::XDrawPagesSupplier>()->getDrawPages();
+    }
+    uno::Reference<drawing::XDrawPage> page(sal_Int32 nPage)
+    {
+        return uno::Reference<drawing::XDrawPage>(pages()->getByIndex(nPage), uno::UNO_QUERY_THROW);
+    }
+    uno::Reference<beans::XPropertySet> shape(sal_Int32 nPage, sal_Int32 nShape)
+    {
+        return uno::Reference<beans::XPropertySet>(page(nPage)->getByIndex(nShape),
+                                                   uno::UNO_QUERY_THROW);
+    }
+    static void write(const uno::Reference<beans::XPropertySet>& xShape, const OUString& rText)
+    {
+        xShape.queryThrow<text::XTextRange>()->setString(rText);
+    }
+    uno::Reference<table::XCellRange> table()
+    {
+        return uno::Reference<table::XCellRange>(shape(0, 3)->getPropertyValue(u"Model"_ustr),
+                                                 uno::UNO_QUERY_THROW);
+    }
+    uno::Reference<beans::XPropertySet> add(const uno::Reference<drawing::XShapes>& xWhere,
+                                            const OUString& rKind, awt::Point aPoint, awt::Size aSize)
+    {
+        uno::Reference<drawing::XShape> xShape(
+            mxComponent.queryThrow<lang::XMultiServiceFactory>()->createInstance(
+                "com.sun.star.drawing." + rKind),
+            uno::UNO_QUERY_THROW);
+        xShape->setPosition(aPoint);
+        xShape->setSize(aSize);
+        xWhere->add(xShape);
+        return xShape.queryThrow<beans::XPropertySet>();
+    }
+    uno::Reference<document::XUndoManager> undoManager()
+    {
+        return mxComponent.queryThrow<document::XUndoManagerSupplier>()->getUndoManager();
+    }
+
+    /** Slide 1: title, outline, a rectangle with text, a table, a group and an ellipse, slide 2:
+        empty placeholders, slide 3: a title. */
+    void createDeck()
+    {
+        if (mxComponent.is())
+            dispose();
+        createSdImpressDoc();
+        while (pages()->getCount() < 3)
+            pages()->insertNewByIndex(pages()->getCount());
+        for (sal_Int32 i = 0; i < 3; ++i)
+            page(i).queryThrow<beans::XPropertySet>()->setPropertyValue(
+                u"Layout"_ustr, uno::Any(sal_Int16(i == 2 ? 19 : 1)));
+        write(shape(0, 0), u"Alpha beta"_ustr);
+        write(shape(0, 1), u"First\nSecond beta"_ustr);
+        write(add(page(0), u"RectangleShape"_ustr, { 1000, 9000 }, { 5000, 2000 }), u"Box"_ustr);
+        add(page(0), u"TableShape"_ustr, { 10000, 9000 }, { 8000, 2000 });
+        uno::Reference<table::XTable> xTable(table(), uno::UNO_QUERY_THROW);
+        xTable->getRows()->insertByIndex(0, 1);
+        xTable->getColumns()->insertByIndex(0, 1);
+        uno::Reference<drawing::XShapes> xMembers = drawing::ShapeCollection::create(
+            comphelper::getProcessComponentContext());
+        for (sal_Int32 nX : { 1000, 4000 })
+            xMembers->add(add(page(0), u"RectangleShape"_ustr, { nX, 12000 }, { 2000, 1000 })
+                              .queryThrow<drawing::XShape>());
+        page(0).queryThrow<drawing::XShapeGrouper>()->group(xMembers);
+        add(page(0), u"EllipseShape"_ustr, { 7000, 12000 }, { 2000, 2000 });
+        write(shape(2, 0), u"Third"_ustr);
+        undoManager()->clear();
+    }
+
+    /// The whole document as a flat file, without its dates and what the user looks at.
+    OString saved()
+    {
+        const OUString aUrl = maTempFile.GetURL();
+        mxComponent.queryThrow<frame::XStorable>()->storeToURL(
+            aUrl, { comphelper::makePropertyValue(
+                      u"FilterName"_ustr, u"OpenDocument Presentation Flat XML"_ustr) });
+        SvFileStream aStream(aUrl, StreamMode::READ);
+        OString aText = read_uInt8s_ToOString(aStream, aStream.TellEnd());
+        const auto cut = [&aText](const OString& rBegin, const OString& rEnd) {
+            for (sal_Int32 nStart = 0; (nStart = aText.indexOf(rBegin, nStart)) >= 0;)
+            {
+                const sal_Int32 nEnd = aText.indexOf(rEnd, nStart);
+                CPPUNIT_ASSERT(nEnd > nStart);
+                aText = aText.replaceAt(nStart, nEnd + rEnd.getLength() - nStart, "");
+            }
+        };
+        cut("<office:meta>"_ostr, "</office:meta>"_ostr);
+        cut("<office:settings>"_ostr, "</office:settings>"_ostr);
+        // On a master page it is the number of the slide that was painted last.
+        cut("<text:page-number>"_ostr, "</text:page-number>"_ostr);
+        return aText;
+    }
+
+    static void assertSame(const std::string& rWhat, const OString& rExpected, const OString& rFound)
+    {
+        sal_Int32 i = 0;
+        while (i < rExpected.getLength() && i < rFound.getLength() && rExpected[i] == rFound[i])
+            ++i;
+        if (rExpected == rFound)
+            return;
+        const auto around = [i](const OString& r) {
+            const sal_Int32 nStart = std::max<sal_Int32>(0, i - 300);
+            return std::string(r.copy(nStart, std::min<sal_Int32>(600, r.getLength() - nStart)));
+        };
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(rWhat, around(rExpected), around(rFound));
+    }
+
+    void record(bool bRecord)
+    {
+        mxComponent.queryThrow<beans::XPropertySet>()->setPropertyValue(u"RecordUnoUndo"_ustr,
+                                                                        uno::Any(bRecord));
+    }
+
+    void call(const std::function<void()>& rChange)
+    {
+        undoManager()->enterUndoContext(u"AI Edits"_ustr);
+        record(true);
+        rChange();
+        record(false);
+        undoManager()->leaveUndoContext();
+    }
+
+    /// The user edits before the call; then one Undo, Redo, Undo, and the user's own Undo.
+    void check(const std::string& rWhat, const std::function<void()>& rChange)
+    {
+        createDeck();
+        const OString aStart = saved();
+        page(0)->remove(shape(0, 5).queryThrow<drawing::XShape>());
+        const OString aBefore = saved();
+        const uno::Sequence<OUString> aTitles = undoManager()->getAllUndoActionTitles();
+
+        call(rChange);
+        const OString aAfter = saved();
+        CPPUNIT_ASSERT_MESSAGE(rWhat + ": has an effect", aBefore != aAfter);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(rWhat + ": one step", aTitles.getLength() + 1,
+                                     undoManager()->getAllUndoActionTitles().getLength());
+
+        undoManager()->undo();
+        assertSame(rWhat + ": undo", aBefore, saved());
+        CPPUNIT_ASSERT_MESSAGE(rWhat + ": the user's steps",
+                               aTitles == undoManager()->getAllUndoActionTitles());
+        undoManager()->redo();
+        assertSame(rWhat + ": redo", aAfter, saved());
+        undoManager()->undo();
+        assertSame(rWhat + ": second undo", aBefore, saved());
+        undoManager()->undo();
+        assertSame(rWhat + ": undo of the user's step", aStart, saved());
+    }
+};
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testObjects)
+{
+    // Given a deck and a step of the user, when a drawing object is changed over UNO, then one
+    // Undo brings the deck back, Redo does the change again, and the step of the user still works.
+    check("text", [this] { write(shape(0, 2), u"New"_ustr); });
+    check("text of an outline", [this] { write(shape(0, 1), u"New"_ustr); });
+    check("text of an empty placeholder", [this] { write(shape(1, 1), u"New"_ustr); });
+    check("part of a text", [this] {
+        auto xCursor = shape(0, 1).queryThrow<text::XText>()->createTextCursor();
+        xCursor->gotoStart(false);
+        xCursor->goRight(3, true);
+        xCursor.queryThrow<beans::XPropertySet>()->setPropertyValue(u"CharColor"_ustr,
+                                                                    uno::Any(sal_Int32(255)));
+    });
+    check("looks", [this] {
+        shape(0, 2)->setPropertyValue(u"FillColor"_ustr, uno::Any(sal_Int32(255)));
+        shape(0, 2)->setPropertyValue(u"CharHeight"_ustr, uno::Any(float(30)));
+        shape(0, 2)->setPropertyValue(u"RotateAngle"_ustr, uno::Any(sal_Int32(3000)));
+        shape(0, 2)->setPropertyValue(u"Name"_ustr, uno::Any(u"x"_ustr));
+        shape(0, 2)->setPropertyValue(u"Visible"_ustr, uno::Any(false));
+    });
+    check("place", [this] {
+        auto xShape = shape(0, 0).queryThrow<drawing::XShape>();
+        xShape->setPosition({ 100, 200 });
+        xShape->setSize({ 3000, 4000 });
+    });
+    check("group", [this] {
+        shape(0, 4).queryThrow<drawing::XShape>()->setPosition({ 100, 200 });
+        uno::Reference<beans::XPropertySet> xMember(
+            shape(0, 4).queryThrow<container::XIndexAccess>()->getByIndex(0), uno::UNO_QUERY_THROW);
+        write(xMember, u"x"_ustr);
+        add(shape(0, 4).queryThrow<drawing::XShapes>(), u"EllipseShape"_ustr, { 500, 500 },
+            { 700, 700 });
+    });
+    check("order", [this] {
+        shape(0, 1)->setPropertyValue(u"ZOrder"_ustr, uno::Any(sal_Int32(3)));
+    });
+    check("interaction", [this] {
+        shape(0, 2)->setPropertyValue(u"OnClick"_ustr,
+                                      uno::Any(presentation::ClickAction_BOOKMARK));
+        shape(0, 2)->setPropertyValue(u"Bookmark"_ustr, uno::Any(u"https://example.com"_ustr));
+    });
+    check("new and deleted", [this] {
+        auto xNew = add(page(0), u"RectangleShape"_ustr, { 1, 2 }, { 300, 400 });
+        page(0)->remove(shape(0, 2).queryThrow<drawing::XShape>());
+        write(xNew, u"x"_ustr);
+        page(0)->remove(shape(0, 0).queryThrow<drawing::XShape>());
+        write(shape(0, 0), u"y"_ustr);
+    });
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testTable)
+{
+    // The same for a table.
+    check("cells", [this] {
+        table()->getCellByPosition(1, 1).queryThrow<text::XTextRange>()->setString(u"x"_ustr);
+        table()->getCellByPosition(0, 0).queryThrow<beans::XPropertySet>()->setPropertyValue(
+            u"FillColor"_ustr, uno::Any(sal_Int32(255)));
+    });
+    check("rows and columns", [this] {
+        auto xTable = table().queryThrow<table::XTable>();
+        xTable->getRows()->insertByIndex(1, 2);
+        xTable->getColumns()->removeByIndex(0, 1);
+        table()->getCellByPosition(0, 1).queryThrow<text::XTextRange>()->setString(u"x"_ustr);
+    });
+    check("size", [this] {
+        shape(0, 3).queryThrow<drawing::XShape>()->setSize({ 12000, 5000 });
+    });
+
+    // Which parts of the table style are used is not in the file of a table without one.
+    createDeck();
+    const OUString aName = u"UseFirstRowStyle"_ustr;
+    const bool bBefore = shape(0, 3)->getPropertyValue(aName).get<bool>();
+    call([this, &aName, bBefore] { shape(0, 3)->setPropertyValue(aName, uno::Any(!bBefore)); });
+    undoManager()->undo();
+    CPPUNIT_ASSERT_EQUAL(bBefore, shape(0, 3)->getPropertyValue(aName).get<bool>());
+    undoManager()->redo();
+    CPPUNIT_ASSERT_EQUAL(!bBefore, shape(0, 3)->getPropertyValue(aName).get<bool>());
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testTableCellProperties)
+{
+    // Given a table cell, when all of its properties are read, then LibreOffice does not crash on
+    // those that belong to a single paragraph.
+    createDeck();
+    auto xCell = table()->getCellByPosition(0, 0).queryThrow<beans::XPropertySet>();
+    for (const beans::Property& rProperty : xCell->getPropertySetInfo()->getProperties())
+        xCell->getPropertyValue(rProperty.Name);
+    CPPUNIT_ASSERT_THROW(
+        xCell->setPropertyValue(u"NumberingStartValue"_ustr, uno::Any(sal_Int16(2))),
+        lang::IllegalArgumentException);
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testPages)
+{
+    // The same for whole slides and what belongs to them.
+    check("new in front", [this] {
+        auto xPage = pages()->insertNewByIndex(0);
+        xPage.queryThrow<beans::XPropertySet>()->setPropertyValue(u"Layout"_ustr,
+                                                                  uno::Any(sal_Int16(1)));
+        write(shape(1, 0), u"x"_ustr);
+    });
+    check("duplicate", [this] {
+        mxComponent.queryThrow<drawing::XDrawPageDuplicator>()->duplicate(page(0));
+    });
+    check("new, deleted and duplicated", [this] {
+        pages()->remove(pages()->insertNewByIndex(0));
+        mxComponent.queryThrow<drawing::XDrawPageDuplicator>()->duplicate(page(1));
+        pages()->remove(page(0));
+    });
+    for (sal_Int16 nLayout : { 3, 19, 20 })
+        check("layout " + std::to_string(nLayout), [this, nLayout] {
+            for (sal_Int32 i : { 0, 1 })
+                page(i).queryThrow<beans::XPropertySet>()->setPropertyValue(u"Layout"_ustr,
+                                                                            uno::Any(nLayout));
+        });
+    check("properties", [this] {
+        auto xPage = page(0).queryThrow<beans::XPropertySet>();
+        xPage->setPropertyValue(u"TransitionType"_ustr, uno::Any(sal_Int16(37)));
+        xPage->setPropertyValue(u"TransitionSubtype"_ustr, uno::Any(sal_Int16(101)));
+        xPage->setPropertyValue(u"Visible"_ustr, uno::Any(false));
+        xPage->setPropertyValue(u"IsFooterVisible"_ustr, uno::Any(true));
+        xPage->setPropertyValue(u"FooterText"_ustr, uno::Any(u"x"_ustr));
+        page(0).queryThrow<container::XNamed>()->setName(u"Named"_ustr);
+    });
+    check("background", [this] {
+        uno::Reference<beans::XPropertySet> xGround(
+            mxComponent.queryThrow<lang::XMultiServiceFactory>()->createInstance(
+                u"com.sun.star.drawing.Background"_ustr),
+            uno::UNO_QUERY_THROW);
+        xGround->setPropertyValue(u"FillStyle"_ustr, uno::Any(drawing::FillStyle_SOLID));
+        xGround->setPropertyValue(u"FillColor"_ustr, uno::Any(sal_Int32(255)));
+        page(0).queryThrow<beans::XPropertySet>()->setPropertyValue(u"Background"_ustr,
+                                                                    uno::Any(xGround));
+    });
+    check("size", [this] {
+        page(0).queryThrow<beans::XPropertySet>()->setPropertyValue(u"Width"_ustr,
+                                                                    uno::Any(sal_Int32(20000)));
+    });
+    check("notes", [this] {
+        auto xNotes = page(1).queryThrow<presentation::XPresentationPage>()->getNotesPage();
+        write(uno::Reference<beans::XPropertySet>(xNotes->getByIndex(1), uno::UNO_QUERY_THROW),
+              u"Say this"_ustr);
+    });
+    check("master and style", [this] {
+        uno::Reference<drawing::XDrawPage> xMaster(
+            mxComponent.queryThrow<drawing::XMasterPagesSupplier>()->getMasterPages()->getByIndex(0),
+            uno::UNO_QUERY_THROW);
+        add(xMaster, u"RectangleShape"_ustr, { 0, 0 }, { 500, 500 });
+        uno::Reference<container::XNameAccess> xFamily(
+            mxComponent.queryThrow<style::XStyleFamiliesSupplier>()->getStyleFamilies()->getByName(
+                xMaster.queryThrow<container::XNamed>()->getName()),
+            uno::UNO_QUERY_THROW);
+        uno::Reference<beans::XPropertySet> xStyle(xFamily->getByName(u"title"_ustr),
+                                                   uno::UNO_QUERY_THROW);
+        xStyle->setPropertyValue(u"CharColor"_ustr, uno::Any(sal_Int32(255)));
+        xStyle->setPropertyValue(u"CharHeight"_ustr, uno::Any(float(20)));
+    });
+    check("replace", [this] {
+        auto xReplace = page(0).queryThrow<util::XReplaceable>();
+        auto xWhat = xReplace->createReplaceDescriptor();
+        xWhat->setSearchString(u"beta"_ustr);
+        xWhat->setReplaceString(u"zeta"_ustr);
+        CPPUNIT_ASSERT(xReplace->replaceAll(xWhat) > 0);
+    });
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testAnimation)
+{
+    // The same for the effects. They are built into the slide with a delay.
+    check("effect", [this] {
+        shape(0, 2)->setPropertyValue(u"Effect"_ustr,
+                                      uno::Any(presentation::AnimationEffect_APPEAR));
+    });
+    check("deleted with its effect", [this] {
+        shape(0, 2)->setPropertyValue(u"Effect"_ustr,
+                                      uno::Any(presentation::AnimationEffect_APPEAR));
+        page(0)->remove(shape(0, 2).queryThrow<drawing::XShape>());
+    });
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testNoChange)
+{
+    // Given steps to undo and to redo, when a call reads the deck and writes what is there
+    // already, then both lists are as they were.
+    createDeck();
+    page(0)->remove(shape(0, 5).queryThrow<drawing::XShape>());
+    page(0)->remove(shape(0, 4).queryThrow<drawing::XShape>());
+    undoManager()->undo();
+
+    const auto check = [this](const std::string& rWhat, const std::function<void()>& rChange) {
+        call(rChange);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(rWhat, sal_Int32(1),
+                                     undoManager()->getAllUndoActionTitles().getLength());
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(rWhat, sal_Int32(1),
+                                     undoManager()->getAllRedoActionTitles().getLength());
+    };
+    check("nothing", [] {});
+    check("text", [this] { write(shape(0, 2), u"Box"_ustr); });
+    check("place", [this] {
+        auto xShape = shape(0, 2).queryThrow<drawing::XShape>();
+        xShape->setPosition(xShape->getPosition());
+    });
+    check("there and back", [this] {
+        auto xShape = shape(0, 2).queryThrow<drawing::XShape>();
+        const awt::Point aPlace = xShape->getPosition();
+        xShape->setPosition({ 1, 2 });
+        xShape->setPosition(aPlace);
+    });
+    check("slide", [this] {
+        auto xPage = page(0).queryThrow<beans::XPropertySet>();
+        xPage->setPropertyValue(u"Duration"_ustr, xPage->getPropertyValue(u"Duration"_ustr));
+    });
+    check("effects", [this] {
+        page(0).queryThrow<animations::XAnimationNodeSupplier>()->getAnimationNode();
+    });
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testOff)
+{
+    // Given nobody has asked for it, or no undo context is open, when an object is changed over
+    // UNO, then nothing is recorded, as ever.
+    createDeck();
+    undoManager()->enterUndoContext(u"x"_ustr);
+    write(shape(0, 2), u"New"_ustr);
+    undoManager()->leaveUndoContext();
+    record(true);
+    write(shape(0, 2), u"Newer"_ustr);
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), undoManager()->getAllUndoActionTitles().getLength());
+}
+}
+
+CPPUNIT_PLUGIN_IMPLEMENT();
+
+/* vim:set shiftwidth=4 softtabstop=4 expandtab cinoptions=b1,g0,N-s cinkeys+=0=break: */

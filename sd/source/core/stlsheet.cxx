@@ -57,6 +57,7 @@
 #include <svx/xflclit.hxx>
 #include <comphelper/diagnose_ex.hxx>
 #include <stlsheet.hxx>
+#include <undo/undounostate.hxx>
 #include <sdresid.hxx>
 #include <sdpage.hxx>
 #include <drawdoc.hxx>
@@ -1204,6 +1205,7 @@ void SAL_CALL SdStyleSheet::setPropertyValue( const OUString& aPropertyName, con
 {
     SolarMutexGuard aGuard;
     throwIfDisposed();
+    sd::unoundo::styleChanges(*this);
 
     setPropertyValue_Impl(aPropertyName, aValue);
     Broadcast(SfxHint(SfxHintId::DataChanged));
@@ -1237,6 +1239,7 @@ void SAL_CALL SdStyleSheet::setPropertyValues(const css::uno::Sequence<OUString>
 
     SolarMutexGuard aGuard;
     throwIfDisposed();
+    sd::unoundo::styleChanges(*this);
 
     for (sal_Int32 i = 0; i < nCount; ++i)
     {
@@ -1442,6 +1445,7 @@ void SAL_CALL SdStyleSheet::setPropertyToDefault( const OUString& PropertyName )
     SolarMutexGuard aGuard;
 
     throwIfDisposed();
+    sd::unoundo::styleChanges(*this);
 
     const SfxItemPropertyMapEntry* pEntry = getPropertyMapEntry( PropertyName );
     if( pEntry == nullptr )

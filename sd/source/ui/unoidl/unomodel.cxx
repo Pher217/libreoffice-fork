@@ -140,6 +140,7 @@
 #include <strings.hrc>
 #include <strings.hxx>
 #include <unolayer.hxx>
+#include <undo/undounostate.hxx>
 #include <unopage.hxx>
 #include "unocpres.hxx"
 #include "unoobj.hxx"
@@ -1795,6 +1796,7 @@ const sal_uInt16 WID_MODEL_FONTS              = 13;
 const sal_uInt16 WID_MODEL_INTEROPGRABBAG     = 14;
 const sal_uInt16 WID_MODEL_THEME = 15;
 const sal_uInt16 WID_MODEL_ALLOWLINKUPDATE    = 16;
+const sal_uInt16 WID_MODEL_RECORDUNOUNDO      = 17;
 
 static const SvxItemPropertySet* ImplGetDrawModelPropertySet()
 {
@@ -1817,6 +1819,7 @@ static const SvxItemPropertySet* ImplGetDrawModelPropertySet()
         { u"Fonts"_ustr,                  WID_MODEL_FONTS,              cppu::UnoType<uno::Sequence<uno::Any>>::get(),                     beans::PropertyAttribute::READONLY, 0},
         { sUNO_Prop_InteropGrabBag,       WID_MODEL_INTEROPGRABBAG,     cppu::UnoType<uno::Sequence< beans::PropertyValue >>::get(),       0, 0},
         { sUNO_Prop_Theme,                WID_MODEL_THEME,              cppu::UnoType<util::XTheme>::get(),       0, 0},
+        { u"RecordUnoUndo"_ustr,          WID_MODEL_RECORDUNOUNDO,      cppu::UnoType<bool>::get(), beans::PropertyAttribute::TRANSIENT, 0},
     };
     static SvxItemPropertySet aDrawModelPropertySet_Impl( aDrawModelPropertyMap_Impl, SdrObject::GetGlobalDrawObjectItemPool() );
     return &aDrawModelPropertySet_Impl;
@@ -2116,6 +2119,7 @@ SdPage* SdXImpressDocument::InsertSdPage( sal_uInt16 nPage, bool bDuplicate )
 
         // insert page after current page
         mpDoc->InsertPage(pStandardPage.get(), nStandardPageNum);
+        sd::unoundo::pageInserted(*pStandardPage);
 
         if( !bDuplicate )
         {
@@ -2152,6 +2156,7 @@ SdPage* SdXImpressDocument::InsertSdPage( sal_uInt16 nPage, bool bDuplicate )
 
         // insert page after current page
         mpDoc->InsertPage(pNotesPage.get(), nNotesPageNum);
+        sd::unoundo::pageInserted(*pNotesPage);
 
         if( !bDuplicate )
         {
@@ -2876,6 +2881,21 @@ void SAL_CALL SdXImpressDocument::setPropertyValue( const OUString& aPropertyNam
         case WID_MODEL_DIALOGLIBS:
         case WID_MODEL_FONTS:
             throw beans::PropertyVetoException();
+        case WID_MODEL_RECORDUNOUNDO:
+        {
+            bool bRecord = false;
+            if( !(aValue >>= bRecord) )
+                throw lang::IllegalArgumentException();
+
+            if (svx::UnoUndoRecorder* pRecorder = mpDoc->GetUnoUndoRecorder())
+                pRecorder->finish();
+            SfxUndoManager* pManager = mpDoc->GetSdrUndoManager();
+            mpDoc->SetUnoUndoRecorder(bRecord && pManager
+                                          ? std::make_unique<svx::UnoUndoRecorder>(*mpDoc, *pManager)
+                                          : nullptr);
+            // The document itself has not changed.
+            return;
+        }
         case WID_MODEL_INTEROPGRABBAG:
             setGrabBagItem(aValue);
             break;
@@ -3005,6 +3025,9 @@ uno::Any SAL_CALL SdXImpressDocument::getPropertyValue( const OUString& Property
                 aAny <<= aSeq;
                 break;
             }
+        case WID_MODEL_RECORDUNOUNDO:
+            aAny <<= mpDoc->GetUnoUndoRecorder() != nullptr;
+            break;
         case WID_MODEL_INTEROPGRABBAG:
             getGrabBagItem(aAny);
             break;
@@ -5479,6 +5502,7 @@ uno::Reference< drawing::XDrawPage > SdMasterPagesAccess::insertNewImpl( sal_Int
             pMPage->SetName(*oPageName, /*bUpdatePageRelativeURLs*/false);
         pMPage->SetLayoutName( aLayoutName );
         pDoc->InsertMasterPage(pMPage.get(),  static_cast<sal_uInt16>(nInsertPos));
+        sd::unoundo::pageInserted(*pMPage);
 
         {
             // ensure default MasterPage fill
@@ -5497,6 +5521,7 @@ uno::Reference< drawing::XDrawPage > SdMasterPagesAccess::insertNewImpl( sal_Int
                                 pRefNotesPage->GetLowerBorder() );
         pMNotesPage->SetLayoutName( aLayoutName );
         pDoc->InsertMasterPage(pMNotesPage.get(),  static_cast<sal_uInt16>(nInsertPos) + 1);
+        sd::unoundo::pageInserted(*pMNotesPage);
         pMNotesPage->SetAutoLayout(AUTOLAYOUT_NOTES, true, true);
         mpModel->SetModified();
     }

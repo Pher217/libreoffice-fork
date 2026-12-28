@@ -65,6 +65,7 @@
 #include <sdmod.hxx>
 #include <sdpage.hxx>
 #include <ViewShell.hxx>
+#include <undo/undounostate.hxx>
 #include <unopage.hxx>
 #include <DrawDocShell.hxx>
 #include <EffectMigration.hxx>
@@ -415,6 +416,26 @@ void SAL_CALL SdXShape::setPropertyValue( const OUString& aPropertyName, const c
         SdrObject* pObj = mpShape->GetSdrObject();
         if( pObj )
         {
+            mpShape->RecordUnoChange();
+            if (auto pPage = dynamic_cast<SdPage*>(pObj->getSdrPageFromSdrObject()))
+            {
+                switch (pEntry->nWID)
+                {
+                    case WID_EFFECT:
+                    case WID_TEXTEFFECT:
+                    case WID_SPEED:
+                    case WID_ISANIMATION:
+                    case WID_SOUNDFILE:
+                    case WID_SOUNDON:
+                    case WID_DIMCOLOR:
+                    case WID_DIMHIDE:
+                    case WID_DIMPREV:
+                    case WID_PRESORDER:
+                    case WID_ANIMPATH:
+                        sd::unoundo::animationChanges(*pPage);
+                }
+            }
+
             switch(pEntry->nWID)
             {
                 case WID_NAVORDER:
@@ -1159,6 +1180,8 @@ void SAL_CALL SdUnoEventsAccess::replaceByName( const OUString& aName, const uno
     uno::Sequence< beans::PropertyValue > aProperties;
     if( !aElement.hasValue() || aElement.getValueType() != getElementType() || !(aElement >>= aProperties) )
         throw lang::IllegalArgumentException();
+
+    mpShape->mpShape->RecordUnoChange();
 
     FoundFlags nFound = FoundFlags::NONE;
 
