@@ -1088,6 +1088,13 @@ void Cell::setPropertyValueImpl( const OUString& rPropertyName, const Any& rValu
     }
     default:
     {
+        if (pMap->nWID >= OWN_ATTR_VALUE_START && pMap->nWID <= OWN_ATTR_VALUE_END)
+        {
+            // Not an item of its own, like the numbering of a single paragraph.
+            SvxUnoTextRangeBase::SetPropertyValueHelper( pMap, rValue, rSet );
+            return;
+        }
+
         // Sometimes we have multiple property names (like FillColor and FillComplexColor)
         // that map to the same item, so when setting multiple properties at the same time,
         // we need to be careful to not overwrite things we have already set.
@@ -1203,10 +1210,17 @@ Any SAL_CALL Cell::getPropertyValue( const OUString& PropertyName )
     }
     default:
     {
+        Any aAny;
+        if (pMap->nWID >= OWN_ATTR_VALUE_START && pMap->nWID <= OWN_ATTR_VALUE_END)
+        {
+            // Not an item of its own, like the numbering of a single paragraph.
+            SvxUnoTextRangeBase::GetPropertyValueHelper( mpProperties->GetMergedItemSet(), pMap, aAny );
+            return aAny;
+        }
+
         SfxItemSet aSet(GetObject().getSdrModelFromSdrObject().GetItemPool(), pMap->nWID, pMap->nWID);
         aSet.Put(mpProperties->GetItem(pMap->nWID));
 
-        Any aAny;
         if(!SvxUnoTextRangeBase::GetPropertyValueHelper( aSet, pMap, aAny ))
             aAny = GetAnyForItem( aSet, pMap );
 
