@@ -20,6 +20,7 @@
 #include <com/sun/star/text/XTextTable.hpp>
 #include <com/sun/star/text/WrapTextMode.hpp>
 #include <com/sun/star/text/XTextField.hpp>
+#include <com/sun/star/text/XTextFieldsSupplier.hpp>
 
 #include <comphelper/sequenceashashmap.hxx>
 #include <o3tl/string_view.hxx>
@@ -29,9 +30,11 @@
 #include <drawdoc.hxx>
 #include <IDocumentDrawModelAccess.hxx>
 #include <IDocumentMarkAccess.hxx>
+#include <IDocumentRedlineAccess.hxx>
 #include <IDocumentSettingAccess.hxx>
 #include <unotxdoc.hxx>
 #include <ndtxt.hxx>
+#include <redline.hxx>
 #include <editeng/lrspitem.hxx>
 #include <wrtsh.hxx>
 #include <itabenum.hxx>
@@ -837,6 +840,70 @@ DECLARE_WW8EXPORT_TEST(testTdf117636, "tdf117636.doc")
     // Expected: 1 or 2
     // Actual:   6
     CPPUNIT_ASSERT_LESS(3, countXPathNodes(pXmlDoc, "//SwLinePortion"));
+}
+
+/// Saves tracked text whose change has the comment as .doc, and returns the comments after reopening.
+class RedlineCommentTest : public Test
+{
+protected:
+    std::vector<OUString> exportRedlineComment(const OUString& rComment)
+    {
+        createSwDoc();
+        SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+        pWrtShell->Insert(u"Before "_ustr);
+        dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+        pWrtShell->Insert(u"tracked"_ustr);
+        const SwRedlineTable& rTable
+            = getSwDoc()->getIDocumentRedlineAccess().GetRedlineTable();
+        CPPUNIT_ASSERT_EQUAL(static_cast<SwRedlineTable::size_type>(1), rTable.size());
+        rTable[0]->SetComment(rComment);
+
+        saveAndReload(TestFilter::DOC);
+
+        // the text and the change are always there
+        CPPUNIT_ASSERT_EQUAL(static_cast<SwRedlineTable::size_type>(1),
+                             getSwDoc()->getIDocumentRedlineAccess().GetRedlineTable().size());
+        std::vector<OUString> aRet;
+        auto xSupplier = mxComponent.queryThrow<text::XTextFieldsSupplier>();
+        uno::Reference<container::XEnumeration> xFields
+            = xSupplier->getTextFields()->createEnumeration();
+        while (xFields->hasMoreElements())
+        {
+            uno::Reference<lang::XServiceInfo> xField(xFields->nextElement(), uno::UNO_QUERY);
+            if (xField->supportsService(u"com.sun.star.text.textfield.Annotation"_ustr))
+                aRet.push_back(getProperty<OUString>(xField, u"Content"_ustr));
+        }
+        return aRet;
+    }
+};
+
+CPPUNIT_TEST_FIXTURE(RedlineCommentTest, testRedlineCommentOfInvisibleSigns)
+{
+    // GIVEN a tracked insertion with a comment that consists only of invisible signs:
+    // WHEN it is saved as .doc, and opened again:
+    const std::vector<OUString> aComments
+        = exportRedlineComment(u"\u200B\u200C\u200D\uFEFF\u2060"_ustr);
+
+    // THEN there is no comment.
+    // Without the accompanying fix in place, this test would have failed with
+    // - Expected: 0
+    // - Actual  : 1
+    // i.e. there was a comment that looked empty.
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), aComments.size());
+    CPPUNIT_ASSERT_EQUAL(u"Before tracked"_ustr, getParagraph(1)->getString());
+}
+
+CPPUNIT_TEST_FIXTURE(RedlineCommentTest, testRedlineCommentWithInvisibleSigns)
+{
+    // GIVEN a tracked insertion with a real comment, and invisible signs behind it:
+    // WHEN it is saved as .doc, and opened again:
+    const std::vector<OUString> aComments
+        = exportRedlineComment(u"Please check\u200B\u200C\uFEFF"_ustr);
+
+    // THEN there is one comment, without the signs.
+    // Without the accompanying fix in place, this test would have failed: the signs were in it.
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), aComments.size());
+    CPPUNIT_ASSERT_EQUAL(u"Please check"_ustr, aComments[0]);
 }
 
 } // end of anonymous namespace

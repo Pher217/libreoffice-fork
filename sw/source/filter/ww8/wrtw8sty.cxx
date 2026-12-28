@@ -2237,7 +2237,7 @@ WW8_Annotation::WW8_Annotation(const SwPostItField* pPostIt, WW8_CP nRangeStart,
 WW8_Annotation::WW8_Annotation(const SwRedlineData* pRedline)
     :
         mpRichText(nullptr),
-        msSimpleText(pRedline->GetComment()),
+        msSimpleText(WW8_WrPlcAnnotations::GetRedlineComment(*pRedline)),
         m_nRangeStart(0),
         m_nRangeEnd(0),
         mpAuthorIDs(new SvtSecurityMapPersonalInfo)
@@ -2305,6 +2305,18 @@ void WW8_WrPlcAnnotations::Append( WW8_CP nCp, const SwRedlineData *pRedline )
 bool WW8_WrPlcAnnotations::IsNewRedlineComment( const SwRedlineData *pRedline )
 {
     return maProcessedRedlines.find(pRedline) == maProcessedRedlines.end();
+}
+
+OUString WW8_WrPlcAnnotations::GetRedlineComment( const SwRedlineData& rRedline )
+{
+    // zero width space, non-joiner and joiner, word joiner, zero width no-break space
+    static constexpr std::u16string_view aSigns = u"\u200B\u200C\u200D\u2060\uFEFF";
+    const OUString& rComment = rRedline.GetComment();
+    const size_t nStart = std::u16string_view(rComment).find_first_not_of(aSigns);
+    if (nStart == std::u16string_view::npos)
+        return OUString();
+    const size_t nEnd = std::u16string_view(rComment).find_last_not_of(aSigns);
+    return rComment.copy(nStart, nEnd - nStart + 1);
 }
 
 WW8_WrPlcAnnotations::~WW8_WrPlcAnnotations()

@@ -10,9 +10,12 @@
 #include <swmodeltestbase.hxx>
 
 #include <com/sun/star/document/XUndoManagerSupplier.hpp>
+#include <com/sun/star/text/TextContentAnchorType.hpp>
+#include <com/sun/star/text/XTextContent.hpp>
 
 #include <comphelper/sequenceashashmap.hxx>
 #include <editeng/lrspitem.hxx>
+#include <sfx2/linkmgr.hxx>
 
 #include <unotxdoc.hxx>
 #include <docsh.hxx>
@@ -25,6 +28,13 @@
 #include <pagefrm.hxx>
 #include <rootfrm.hxx>
 #include <ndarr.hxx>
+#include <ndtxt.hxx>
+#include <itabenum.hxx>
+#include <redline.hxx>
+#include <fmtanchr.hxx>
+#include <IDocumentLinksAdministration.hxx>
+#include <IDocumentRedlineAccess.hxx>
+#include <IDocumentUndoRedo.hxx>
 
 /// Covers sw/source/core/undo/ fixes.
 class SwCoreUndoTest : public SwModelTestBase
@@ -502,6 +512,254 @@ CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testRedoPasteAfterCopyOfOtherText)
     CPPUNIT_ASSERT_EQUAL(u"First"_ustr, getParagraph(1)->getString());
     CPPUNIT_ASSERT_EQUAL(u"First"_ustr, getParagraph(2)->getString());
     CPPUNIT_ASSERT_EQUAL(u""_ustr, getParagraph(3)->getString());
+}
+
+/// Pastes a table that is copied from the same document.
+class PasteTableTest : public SwCoreUndoTest
+{
+protected:
+    SwWrtShell* m_pWrtShell = nullptr;
+
+    /// Copies a table and the text behind it, and leaves only the lines, with the cursor at the
+    /// given place of the second one.
+    void copyTable(const OUString& rBehind, const std::vector<OUString>& rLines, sal_Int32 nPos)
+    {
+        createSwDoc();
+        m_pWrtShell = getSwDocShell()->GetWrtShell();
+        SwInsertTableOptions aOptions(SwInsertTableFlags::NONE, 0);
+        m_pWrtShell->InsertTable(aOptions, /*nRows=*/1, /*nCols=*/2);
+        m_pWrtShell->SttEndDoc(/*bStt=*/true);
+        m_pWrtShell->Insert(u"cell"_ustr);
+        m_pWrtShell->SttEndDoc(/*bStt=*/false);
+        m_pWrtShell->Insert(rBehind);
+        m_pWrtShell->SelAll();
+        dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+        m_pWrtShell->DelRight();
+        CPPUNIT_ASSERT_EQUAL(u"/"_ustr, getText());
+        for (size_t i = 0; i < rLines.size(); ++i)
+        {
+            if (i)
+                m_pWrtShell->SplitNode();
+            m_pWrtShell->Insert(rLines[i]);
+        }
+        const SwNodes& rNodes = getSwDoc()->GetNodes();
+        const SwNodeOffset nLine = rNodes.GetEndOfContent().StartOfSectionIndex()
+                                   + (rLines.size() > 1 ? SwNodeOffset(2) : SwNodeOffset(1));
+        m_pWrtShell->GetCursor()->GetPoint()->Assign(*rNodes[nLine]->GetContentNode(), nPos);
+        // not the actions before it
+        m_pWrtShell->GetDoc()->GetIDocumentUndoRedo().DelAllUndoObj();
+    }
+
+    /// The lines of the body, and [the cells] of its tables.
+    OUString getText()
+    {
+        OUStringBuffer aRet;
+        const SwNodes& rNodes = getSwDoc()->GetNodes();
+        for (SwNodeOffset n = rNodes.GetEndOfContent().StartOfSectionIndex() + 1;
+             n < rNodes.GetEndOfContent().GetIndex(); ++n)
+        {
+            const SwNode* pNode = rNodes[n];
+            if (pNode->IsTableNode())
+                aRet.append("[");
+            else if (pNode->IsEndNode() && pNode->StartOfSectionNode()->IsTableNode())
+                aRet.append("]");
+            else if (pNode->IsTextNode())
+                aRet.append(pNode->GetTextNode()->GetText()
+                            + (pNode->FindTableNode() ? u"|" : u"/"));
+        }
+        return aRet.makeStringAndClear();
+    }
+
+    /// Pastes, and checks the text after it, after Undo and after Redo, twice.
+    void pasteUndoRedo(const OUString& rBefore, const OUString& rPasted)
+    {
+        CPPUNIT_ASSERT_EQUAL(rBefore, getText());
+        dispatchCommand(mxComponent, u".uno:Paste"_ustr, {});
+        CPPUNIT_ASSERT_EQUAL(rPasted, getText());
+        for (int i = 0; i < 2; ++i)
+        {
+            dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+            CPPUNIT_ASSERT_EQUAL(rBefore, getText());
+            dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+            CPPUNIT_ASSERT_EQUAL(rPasted, getText());
+        }
+    }
+};
+
+CPPUNIT_TEST_FIXTURE(PasteTableTest, testUndoPasteTableAtDocEnd)
+{
+    // GIVEN a copied table, and the cursor at the end of the only line:
+    copyTable(u""_ustr, { u"After"_ustr }, 5);
+
+    // WHEN it is pasted, undone and redone,
+    // THEN the line keeps its text. Without the accompanying fix in place, this test would have
+    // failed with
+    // - Expected: After/
+    // - Actual  : /
+    // i.e. Undo of the paste deleted the text of the line, too.
+    pasteUndoRedo(u"After/"_ustr, u"After/[cell||]/"_ustr);
+}
+
+CPPUNIT_TEST_FIXTURE(PasteTableTest, testUndoPasteTableBetweenParagraphs)
+{
+    // GIVEN a copied table, and the cursor at the end of a line that is followed by another one:
+    copyTable(u""_ustr, { u"First"_ustr, u"Middle"_ustr, u"Last line"_ustr }, 6);
+
+    // WHEN it is pasted, undone and redone,
+    // THEN both lines keep their text. Without the accompanying fix in place, this test would have
+    // failed with
+    // - Expected: First/Middle/Last line/
+    // - Actual  : First/ine/
+    pasteUndoRedo(u"First/Middle/Last line/"_ustr, u"First/Middle/[cell||]Last line/"_ustr);
+
+    // and after Undo the cursor is back at the end of the line, where the table was pasted:
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    m_pWrtShell->Insert(u"!"_ustr);
+    CPPUNIT_ASSERT_EQUAL(u"First/Middle!/Last line/"_ustr, getText());
+}
+
+CPPUNIT_TEST_FIXTURE(PasteTableTest, testUndoPasteTableAndTextAtEndOfParagraph)
+{
+    // GIVEN a copied table with text behind it, and the cursor at the end of a line that is
+    // followed by another one:
+    copyTable(u"behind"_ustr, { u"First"_ustr, u"Middle"_ustr, u"Last line"_ustr }, 6);
+
+    // WHEN it is pasted, undone and redone,
+    // THEN the text is in a line of its own. Without the accompanying fix in place, this test would
+    // have failed with
+    // - Expected: First/Middle/[cell||]behind/Last line/
+    // - Actual  : First/Middle/[cell||]Last lbehindine/
+    pasteUndoRedo(u"First/Middle/Last line/"_ustr, u"First/Middle/[cell||]behind/Last line/"_ustr);
+}
+
+CPPUNIT_TEST_FIXTURE(PasteTableTest, testUndoPasteTableAndTextAtStartOfParagraph)
+{
+    // GIVEN a copied table with text behind it, and the cursor at the start of a heading:
+    copyTable(u"behind"_ustr, { u"First"_ustr, u"Middle"_ustr, u"Last line"_ustr }, 0);
+    uno::Reference<beans::XPropertySet> xHeading(getParagraph(2), uno::UNO_QUERY);
+    xHeading->setPropertyValue(u"ParaStyleName"_ustr, uno::Any(u"Heading 1"_ustr));
+
+    // WHEN it is pasted, undone and redone,
+    // THEN nothing of the pasted text is left after Undo. Without the accompanying fix in place,
+    // this test would have failed with
+    // - Expected: First/Middle/Last line/
+    // - Actual  : First/behindMiddle/Last line/
+    pasteUndoRedo(u"First/Middle/Last line/"_ustr, u"First/[cell||]behindMiddle/Last line/"_ustr);
+
+    // and the paragraph in front of the table keeps its style: it became a heading, too.
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(u"Standard"_ustr,
+                         getProperty<OUString>(getParagraph(1), u"ParaStyleName"_ustr));
+    CPPUNIT_ASSERT_EQUAL(u"Heading 1"_ustr,
+                         getProperty<OUString>(getParagraph(2), u"ParaStyleName"_ustr));
+}
+
+CPPUNIT_TEST_FIXTURE(PasteTableTest, testUndoAllRedoAllPasteTable)
+{
+    // GIVEN a copied table, and a line that was typed before the table is pasted behind it:
+    copyTable(u""_ustr, { u""_ustr }, 0);
+    m_pWrtShell->Insert(u"After"_ustr);
+    dispatchCommand(mxComponent, u".uno:Paste"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(u"After/[cell||]/"_ustr, getText());
+
+    // WHEN everything is undone, and redone:
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(u"/"_ustr, getText());
+    dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+    dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+
+    // THEN the document is the same as before. Without the accompanying fix in place, this test
+    // would have failed: the placeholder of a failed Undo, "!!br0ken!!", was in the text.
+    CPPUNIT_ASSERT_EQUAL(u"After/[cell||]/"_ustr, getText());
+}
+
+CPPUNIT_TEST_FIXTURE(PasteTableTest, testUndoPasteTableTracked)
+{
+    // GIVEN a copied table, the cursor at the end of a line, and changes are recorded:
+    copyTable(u""_ustr, { u"First"_ustr, u"Middle"_ustr, u"Last line"_ustr }, 6);
+    dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+
+    // WHEN it is pasted, undone and redone:
+    pasteUndoRedo(u"First/Middle/Last line/"_ustr, u"First/Middle/[cell||]Last line/"_ustr);
+
+    // THEN there is one change, that starts at the table and not at the line in front of it:
+    const SwRedlineTable& rTable = getSwDoc()->getIDocumentRedlineAccess().GetRedlineTable();
+    CPPUNIT_ASSERT_EQUAL(static_cast<SwRedlineTable::size_type>(1), rTable.size());
+    CPPUNIT_ASSERT(rTable[0]->Start()->GetNode().IsTableNode());
+}
+
+CPPUNIT_TEST_FIXTURE(PasteTableTest, testRedoPasteTableKeepsAnchor)
+{
+    // GIVEN a copied table, the cursor at the start of a line, and a frame that is anchored to a
+    // character of that line:
+    copyTable(u""_ustr, { u"First"_ustr, u"Middle"_ustr }, 0);
+    uno::Reference<lang::XMultiServiceFactory> xFactory(mxComponent, uno::UNO_QUERY);
+    uno::Reference<text::XTextContent> xFrame(
+        xFactory->createInstance(u"com.sun.star.text.TextFrame"_ustr), uno::UNO_QUERY);
+    uno::Reference<beans::XPropertySet> xFrameProps(xFrame, uno::UNO_QUERY);
+    xFrameProps->setPropertyValue(u"AnchorType"_ustr,
+                                  uno::Any(text::TextContentAnchorType_AT_CHARACTER));
+    uno::Reference<text::XTextRange> xLine = getParagraph(2);
+    uno::Reference<text::XTextCursor> xCursor
+        = xLine->getText()->createTextCursorByRange(xLine->getStart());
+    xCursor->goRight(3, /*bExpand=*/false);
+    xCursor->getText()->insertTextContent(xCursor, xFrame, /*bAbsorb=*/false);
+
+    // WHEN it is pasted, undone and redone:
+    pasteUndoRedo(u"First/Middle/"_ustr, u"First/[cell||]Middle/"_ustr);
+
+    // THEN the frame is still anchored to its character. Without the accompanying fix in place, this
+    // test would have failed: Redo moved the anchor to the end of the line in front of the table.
+    const sw::SpzFrameFormats& rFormats = *getSwDoc()->GetSpzFrameFormats();
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), rFormats.size());
+    const SwPosition* pAnchor = rFormats[0]->GetAnchor().GetContentAnchor();
+    CPPUNIT_ASSERT_EQUAL(u"Middle"_ustr, pAnchor->GetNode().GetTextNode()->GetText());
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(3), pAnchor->GetContentIndex());
+}
+
+CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testRedoAllAfterCopyOfTable)
+{
+    // GIVEN a table between two lines, where the text from the first cell to behind the table is
+    // copied. That sets a bookmark for a DDE link.
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"Before"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->SplitNode();
+    pWrtShell->Insert(u"After"_ustr);
+    pWrtShell->Up(/*bSelect=*/false);
+    dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+    SwInsertTableOptions aOptions(SwInsertTableFlags::NONE, 0);
+    pWrtShell->InsertTable(aOptions, /*nRows=*/2, /*nCols=*/2);
+    for (int i = 0; i < 4; ++i)
+    {
+        if (i)
+            dispatchCommand(mxComponent, u".uno:JumpToNextCell"_ustr, {});
+        pWrtShell->Insert(u"cell"_ustr);
+    }
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    dispatchCommand(mxComponent, u".uno:NextTrackedChange"_ustr, {});
+    CPPUNIT_ASSERT(pWrtShell->GetCursor()->HasMark());
+    dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+    CPPUNIT_ASSERT(
+        !getSwDoc()->getIDocumentLinksAdministration().GetLinkManager().GetServers().empty());
+
+    // WHEN everything is undone, and redone:
+    uno::Reference<document::XUndoManagerSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+    uno::Reference<document::XUndoManager> xUndoManager = xSupplier->getUndoManager();
+    while (xUndoManager->isUndoPossible())
+        dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(u""_ustr, getParagraph(1)->getString());
+    // Without the accompanying fix in place, this test would have failed here, and could have crashed
+    // in Redo: the DDE link was still there, and used the bookmark, which was deleted.
+    CPPUNIT_ASSERT(
+        getSwDoc()->getIDocumentLinksAdministration().GetLinkManager().GetServers().empty());
+    while (xUndoManager->isRedoPossible())
+        dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+
+    // THEN the text is back:
+    CPPUNIT_ASSERT_EQUAL(u"Before"_ustr, getParagraph(1)->getString());
 }
 
 CPPUNIT_PLUGIN_IMPLEMENT();

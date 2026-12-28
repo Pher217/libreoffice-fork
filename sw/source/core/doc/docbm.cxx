@@ -26,6 +26,7 @@
 #include <crsrsh.hxx>
 #include <annotationmark.hxx>
 #include <doc.hxx>
+#include <IDocumentLinksAdministration.hxx>
 #include <IDocumentRedlineAccess.hxx>
 #include <IDocumentState.hxx>
 #include <IDocumentUndoRedo.hxx>
@@ -49,6 +50,8 @@
 #include <libxml/xmlwriter.h>
 #include <comphelper/lok.hxx>
 #include <strings.hrc>
+#include <swserv.hxx>
+#include <sfx2/linkmgr.hxx>
 
 constexpr OUString S_ANNOTATION_BOOKMARK = u"____"_ustr;
 
@@ -286,7 +289,12 @@ namespace
             if ( pDdeBkmk != nullptr
                  && pDdeBkmk->IsServer() )
             {
-                pDdeBkmk->SetRefObject(nullptr);
+                // The server object can live longer than the bookmark, because the copied selection
+                // and the list of servers refer to it. So it must forget the bookmark as well.
+                tools::SvRef<SwServerObject> const xServer(pDdeBkmk->GetRefObject());
+                io_pMark->GetMarkPos().GetDoc().getIDocumentLinksAdministration().GetLinkManager()
+                    .RemoveServer(xServer.get());
+                xServer->SetNoServer(); // also resets the reference in the bookmark
             }
             return true;
         }

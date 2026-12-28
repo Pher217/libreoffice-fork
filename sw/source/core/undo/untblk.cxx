@@ -23,6 +23,7 @@
 #include <frmfmt.hxx>
 #include <doc.hxx>
 #include <IDocumentRedlineAccess.hxx>
+#include <IDocumentStylePoolAccess.hxx>
 #include <IShellCursorSupplier.hxx>
 #include <docary.hxx>
 #include <swcrsr.hxx>
@@ -75,6 +76,7 @@ SwUndoInserts::SwUndoInserts( SwUndoId nUndoId, const SwPaM& rPam )
     , m_nDeleteTextNodes(1)
     , m_nNodeDiff(0)
     , m_nSetPos(0)
+    , m_bBehindText(false)
 {
     m_pHistory.reset( new SwHistory );
     SwDoc& rDoc = rPam.GetDoc();
@@ -116,8 +118,16 @@ SwUndoInserts::SwUndoInserts( SwUndoId nUndoId, const SwPaM& rPam )
 //  Flys, anchored to any paragraph, but not first and last, are handled by DelContentIndex (see SwUndoInserts::UndoImpl) and are not stored in m_FlyUndos.
 
 void SwUndoInserts::SetInsertRange( const SwPaM& rPam, bool bScanFlys,
-                                    SwNodeOffset const nDeleteTextNodes)
+                                    SwNodeOffset const nDeleteTextNodes,
+                                    bool const bBehindText)
 {
+    m_bBehindText = bBehindText;
+    if (m_bBehindText && nDeleteTextNodes != SwNodeOffset(0))
+    {
+        // the last text node is new, so Undo has to delete it, and not to restore its attributes
+        m_pTextFormatColl = nullptr;
+    }
+
     const SwPosition* pTmpPos = rPam.End();
     m_nEndNode = pTmpPos->GetNodeIndex();
     m_nEndContent = pTmpPos->GetContentIndex();
@@ -317,7 +327,10 @@ void SwUndoInserts::UndoImpl(::sw::UndoRedoContext & rContext)
             m_oUndoNodeIndex.emplace(rDoc.GetNodes().GetEndOfContent());
             MoveToUndoNds(rPam, &*m_oUndoNodeIndex);
 
-            if (m_nDeleteTextNodes == SwNodeOffset(0))
+            // a table or section was inserted in front of the text node at the insert position, so
+            // that is the node to restore; only step back if there is none
+            if (m_nDeleteTextNodes == SwNodeOffset(0)
+                && !rPam.GetPoint()->GetNode().IsContentNode())
             {
                 rPam.Move( fnMoveBackward, GoInContent );
             }
@@ -332,18 +345,31 @@ void SwUndoInserts::UndoImpl(::sw::UndoRedoContext & rContext)
     {
         SwNodeIndex aDelIdx( *pTextNode );
         assert(SwNodeOffset(0) < m_nDeleteTextNodes && m_nDeleteTextNodes < SwNodeOffset(3));
-        for (SwNodeOffset i(0); i < m_nDeleteTextNodes; ++i)
+        SwNodeOffset nDelete(m_nDeleteTextNodes);
+        if (m_bBehindText && bJoinNext)
+        {   // a table in a footnote: only the text of its cells was inserted, so the first text node
+            // is new as well
+            ++nDelete;
+        }
+        if (m_bBehindText)
+        {   // back to the paragraph that the table or section was inserted behind
+            rPam.Move(fnMoveBackward, GoInNode);
+        }
+        else
         {
-            rPam.Move(fnMoveForward, GoInNode);
+            for (SwNodeOffset i(0); i < nDelete; ++i)
+            {
+                rPam.Move(fnMoveForward, GoInNode);
+            }
         }
         rPam.DeleteMark();
 
-        for (SwNodeOffset i(0); i < m_nDeleteTextNodes; ++i)
+        for (SwNodeOffset i(0); i < nDelete; ++i)
         {
             RemoveIdxRel(aDelIdx.GetIndex() + i, *rPam.GetPoint());
         }
 
-        rDoc.GetNodes().Delete( aDelIdx, m_nDeleteTextNodes );
+        rDoc.GetNodes().Delete( aDelIdx, nDelete );
     }
     else
     {
@@ -365,6 +391,12 @@ void SwUndoInserts::UndoImpl(::sw::UndoRedoContext & rContext)
 
         m_pHistory->SetTmpEnd( m_nSetPos );
         m_pHistory->TmpRollback(rDoc, 0, false);
+
+        if (m_bBehindText)
+        {
+            rPam.DeleteMark();
+            rPam.Move(fnMoveBackward, GoInNode);
+        }
     }
 }
 
@@ -386,23 +418,36 @@ void SwUndoInserts::RedoImpl(::sw::UndoRedoContext & rContext)
 
     m_pHistory->SetTmpEnd( m_nSetPos );
 
+    // set if the inserted range starts with a table or section
+    std::optional<SwNodeIndex> oStartNode;
+
     // retrieve start position for rollback
     if( ( m_nSttNode != m_nEndNode || m_nSttContent != m_nEndContent ) && m_oUndoNodeIndex)
     {
         auto const pFlysAtInsPos(sw::GetFlysAnchoredAt(rDoc,
             rPam.GetPoint()->GetNodeIndex(), false));
 
+        bool const bStartNode(m_oUndoNodeIndex->GetNode().IsStartNode());
+        SwNodeOffset const nStartNode(rPam.GetPoint()->GetNodeIndex());
+        if (m_bBehindText && m_nDeleteTextNodes != SwNodeOffset(0))
+        {   // Undo deleted the last text node
+            SwTextNode *const pNew(rDoc.GetNodes().MakeTextNode(rPam.GetPoint()->GetNode(),
+                rDoc.getIDocumentStylePoolAccess().GetTextCollFromPool(SwPoolFormatId::COLL_STANDARD)));
+            rPam.GetPoint()->Assign(*pNew, 0);
+        }
+
         ::std::optional<SwNodeIndex> oMvBkwrd = MovePtBackward(rPam);
-        bool const isMoveFlyAnchors(!oMvBkwrd // equivalent to bCanMoveBack
-            || m_oUndoNodeIndex->GetNode().IsTextNode()
-            || (oMvBkwrd->GetNode().IsStartNode()
+        bool const isMoveFlyAnchors((!bStartNode && !m_bBehindText) // not into table
+            || (oMvBkwrd && oMvBkwrd->GetNode().IsStartNode()
                 && m_oUndoNodeIndex->GetNode().IsSectionNode()));
 
         // re-insert content again (first detach m_oUndoNodeIndex!)
         SwNodeOffset const nMvNd = m_oUndoNodeIndex->GetIndex();
         m_oUndoNodeIndex.reset();
         MoveFromUndoNds(rDoc, nMvNd, *rPam.GetMark());
-        if (m_nDeleteTextNodes != SwNodeOffset(0) || oMvBkwrd)
+        if (bStartNode)
+            oStartNode.emplace(rDoc.GetNodes(), nStartNode);
+        if (m_nDeleteTextNodes != SwNodeOffset(0) || oMvBkwrd || !bStartNode)
         {
             MovePtForward(rPam, ::std::move(oMvBkwrd));
         }
@@ -425,7 +470,8 @@ void SwUndoInserts::RedoImpl(::sw::UndoRedoContext & rContext)
         }
     }
 
-    if (m_pTextFormatColl && rDoc.GetTextFormatColls()->IsAlive(m_pTextFormatColl))
+    if (!oStartNode && m_pTextFormatColl
+        && rDoc.GetTextFormatColls()->IsAlive(m_pTextFormatColl))
     {
         SwTextNode* pTextNd = rPam.GetMark()->GetNode().GetTextNode();
         if( pTextNd )
@@ -458,16 +504,24 @@ void SwUndoInserts::RedoImpl(::sw::UndoRedoContext & rContext)
         m_FlyUndos[n]->RedoImpl(rContext);
     }
 
+    // the change covers all of the table or section, like it did after the insertion
+    SwPaM aRange(*rPam.GetPoint());
+    if (rPam.HasMark())
+    {
+        aRange.SetMark();
+        *aRange.GetMark() = oStartNode ? SwPosition(*oStartNode) : *rPam.GetMark();
+    }
+
     if( m_pRedlineData && IDocumentRedlineAccess::IsRedlineOn( GetRedlineFlags() ))
     {
         RedlineFlags eOld = rDoc.getIDocumentRedlineAccess().GetRedlineFlags();
         rDoc.getIDocumentRedlineAccess().SetRedlineFlags_intern( eOld & ~RedlineFlags::Ignore );
-        rDoc.getIDocumentRedlineAccess().AppendRedline( new SwRangeRedline( *m_pRedlineData, rPam ), true);
+        rDoc.getIDocumentRedlineAccess().AppendRedline( new SwRangeRedline( *m_pRedlineData, aRange ), true);
         rDoc.getIDocumentRedlineAccess().SetRedlineFlags_intern( eOld );
     }
     else if( !( RedlineFlags::Ignore & GetRedlineFlags() ) &&
             !rDoc.getIDocumentRedlineAccess().GetRedlineTable().empty() )
-        rDoc.getIDocumentRedlineAccess().SplitRedline(rPam);
+        rDoc.getIDocumentRedlineAccess().SplitRedline(aRange);
 }
 
 void SwUndoInserts::RepeatImpl(::sw::RepeatContext & rContext)

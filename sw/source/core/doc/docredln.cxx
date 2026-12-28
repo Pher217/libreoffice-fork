@@ -2078,6 +2078,7 @@ void SwRangeRedline::DelCopyOfSection(size_t nMyPos)
     SwContentNode* pCSttNd = pStart->GetNode().GetContentNode();
     SwContentNode* pCEndNd = pEnd->GetNode().GetContentNode();
 
+    std::vector<SwPosition*> aAtEnd;
     if( !pCSttNd )
     {
         // In order to not move other Redlines' indices, we set them
@@ -2085,10 +2086,13 @@ void SwRangeRedline::DelCopyOfSection(size_t nMyPos)
         const SwRedlineTable& rTable = rDoc.getIDocumentRedlineAccess().GetRedlineTable();
         for(SwRangeRedline* pRedl : rTable)
         {
-            if( pRedl->GetBound() == *pStart )
-                pRedl->GetBound() = *pEnd;
-            if( pRedl->GetBound(false) == *pStart )
-                pRedl->GetBound(false) = *pEnd;
+            for( SwPosition* pBound : { &pRedl->GetBound(), &pRedl->GetBound(false) } )
+            {
+                if( *pBound == *pStart )
+                    *pBound = *pEnd;
+                if( *pBound == *pEnd )
+                    aAtEnd.push_back( pBound );
+            }
         }
     }
 
@@ -2103,6 +2107,15 @@ void SwRangeRedline::DelCopyOfSection(size_t nMyPos)
         if( pCSttNd && !pCEndNd )
             m_bDelLastPara = true;
         rDoc.getIDocumentContentOperations().DeleteRange( aPam );
+
+        // The end node is still there, but if it is empty now, DeleteRange() moved these positions
+        // in front of the deleted range. Then MoveFromSection() would put the content back at the
+        // wrong place, with an additional paragraph.
+        if( pCEndNd )
+        {
+            for( SwPosition* pBound : aAtEnd )
+                pBound->Assign( *pCEndNd );
+        }
 
         if( m_bDelLastPara )
         {

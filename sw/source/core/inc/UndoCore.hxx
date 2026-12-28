@@ -27,6 +27,7 @@
 #include <numrule.hxx>
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 class SwFormatColl;
@@ -41,6 +42,9 @@ namespace sw {
 
 class SwRedlineSaveData final : public SwUndRng, public SwRedlineData, private SwUndoSaveSection
 {
+    /// the whole redline, if only a part of it was in the saved range
+    std::optional<SwUndRng> m_oWhole;
+
 public:
     SwRedlineSaveData(
         SwComparePosition eCmpPos,
@@ -52,6 +56,10 @@ public:
     ~SwRedlineSaveData();
 
     void RedlineToDoc( SwPaM const & rPam );
+
+    /// after RedlineToDoc() of all: if only a part of the redline was saved, make one redline again
+    /// of that part and the rest
+    void RestoreWholeRedline( SwDoc& rDoc ) const;
 
     const SwNodeIndex* GetMvSttIdx() const
     {

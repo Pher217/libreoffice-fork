@@ -203,3 +203,25 @@ sw/source/core/edit/eddel.cxx
 sw/source/core/edit/edglss.cxx
 # Writer: Redo of a paste, after the bookmark of the copied text is gone.
 sw/source/core/undo/rolbck.cxx
+# Writer: Undo and Redo of a pasted table or section, at the start and at the end of a line.
+# The tests are in undo.cxx above.
+sw/inc/undobj.hxx
+sw/source/core/doc/DocumentContentOperationsManager.cxx
+sw/source/core/docnode/nodes.cxx
+sw/source/core/undo/untblk.cxx
+# Writer: tracked tables in cells, behind text, and next to a change of another author, and saving
+# after a recorded delete of a table. Also in crstrvl.cxx, swcrsr.cxx, swcrsr.hxx, undo.cxx and
+# DocumentContentOperationsManager.cxx above; the guard in the last one is ec695f611861 of upstream.
+sw/inc/crsrsh.hxx
+sw/source/core/doc/docbm.cxx
+sw/source/core/doc/docredln.cxx
+sw/source/core/inc/UndoCore.hxx
+sw/source/core/undo/undobj.cxx
+# Writer: a tracked section at the end of the document was not recorded anymore after saving.
+sw/qa/core/unocore/unocore.cxx
+sw/source/core/unocore/unotext.cxx
+# Writer: no Word comment in a .doc for a change whose comment is only invisible signs.
+sw/qa/extras/ww8export/ww8export4.cxx
+sw/source/filter/ww8/wrtw8sty.cxx
+sw/source/filter/ww8/wrtww8.hxx
+sw/source/filter/ww8/ww8atr.cxx

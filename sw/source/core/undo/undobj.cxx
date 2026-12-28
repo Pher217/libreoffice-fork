@@ -1407,6 +1407,13 @@ SwRedlineSaveData::SwRedlineSaveData(
     assert( SwComparePosition::Outside == eCmpPos ||
             !rRedl.GetContentIdx() ); // "Redline with Content"
 
+    if (rRedl.GetType() == RedlineType::Insert && rRedl.GetStackCount() == 1
+        && (eCmpPos == SwComparePosition::OverlapBefore || eCmpPos == SwComparePosition::OverlapBehind
+            || eCmpPos == SwComparePosition::Inside))
+    {
+        m_oWhole.emplace(rRedl);
+    }
+
     switch (eCmpPos)
     {
     case SwComparePosition::OverlapBefore:        // Pos1 overlaps Pos2 at the beginning
@@ -1451,6 +1458,46 @@ SwRedlineSaveData::SwRedlineSaveData(
 
 SwRedlineSaveData::~SwRedlineSaveData()
 {
+}
+
+void SwRedlineSaveData::RestoreWholeRedline(SwDoc& rDoc) const
+{
+    if (!m_oWhole || m_oWhole->m_nEndNode >= rDoc.GetNodes().Count())
+        return;
+
+    // Everything between the first and the last position was a part of this one redline. But the
+    // parts that are there now do not cover the start and end nodes of tables and cells, and
+    // CompressRedlines() does not combine them, because their ends are in different sections.
+    SwPaM aWhole(rDoc.GetNodes().GetEndOfContent());
+    m_oWhole->SetPaM(aWhole);
+    const SwPosition& rStart = *aWhole.Start();
+    const SwPosition& rEnd = *aWhole.End();
+
+    SwRedlineTable& rTable = rDoc.getIDocumentRedlineAccess().GetRedlineTable();
+    std::vector<SwRangeRedline*> aParts;
+    for (SwRangeRedline* pRedline : rTable)
+    {
+        if (!pRedline->HasMark() || *pRedline->End() <= rStart || rEnd <= *pRedline->Start())
+            continue;
+        if (*pRedline->Start() < rStart || rEnd < *pRedline->End() || !pRedline->IsVisible()
+            || pRedline->GetStackCount() != 1 || !pRedline->GetRedlineData().CanCombine(*this))
+        {
+            return; // something else is there now
+        }
+        aParts.push_back(pRedline);
+    }
+    if (aParts.empty()
+        || (aParts.size() == 1 && *aParts[0]->Start() == rStart && *aParts[0]->End() == rEnd))
+    {
+        return;
+    }
+
+    for (size_t i = 1; i < aParts.size(); ++i)
+        rTable.DeleteAndDestroy(rTable.GetPos(aParts[i]));
+    rTable.Remove(aParts[0]);
+    aParts[0]->SetStart(rStart);
+    aParts[0]->SetEnd(rEnd);
+    rTable.Insert(aParts[0]);
 }
 
 void SwRedlineSaveData::RedlineToDoc( SwPaM const & rPam )
@@ -1567,6 +1614,8 @@ void SwUndo::SetSaveData( SwDoc& rDoc, SwRedlineSaveDatas& rSData )
 
     for( size_t n = rSData.size(); n; )
         rSData[ --n ].RedlineToDoc( aPam );
+    for( size_t n = rSData.size(); n; )
+        rSData[ --n ].RestoreWholeRedline( rDoc );
 
 #if OSL_DEBUG_LEVEL > 0
     // check redline count against count saved in RedlineSaveData object

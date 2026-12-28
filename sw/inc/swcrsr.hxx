@@ -53,7 +53,7 @@ enum class SwCursorSelOverFlags : sal_uInt16
     Toggle              = 0x02,
     EnableRevDirection  = 0x04,
     ChangePos           = 0x08,
-    MarkInTable         = 0x10  ///< allow a mark in a table, and the point outside of tables
+    MarkInTable         = 0x10  ///< allow a mark in a table, and the point behind that table
 };
 namespace o3tl {
     template<> struct typed_flags<SwCursorSelOverFlags> : is_typed_flags<SwCursorSelOverFlags, 0x1f> {};

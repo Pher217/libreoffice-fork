@@ -1307,6 +1307,9 @@ public:
     void Append( WW8_CP nCp, const SwPostItField* pPostIt );
     void Append( WW8_CP nCp, const SwRedlineData* pRedLine );
     bool IsNewRedlineComment( const SwRedlineData* pRedLine );
+    /// The comment of the change, without the invisible signs around it: a comment can consist only
+    /// of them, to keep changes next to each other apart, and is not one for the reader then.
+    static OUString GetRedlineComment( const SwRedlineData& rRedline );
     bool WriteText( WW8Export& rWrt );
     void WritePlc( WW8Export& rWrt ) const;
 };

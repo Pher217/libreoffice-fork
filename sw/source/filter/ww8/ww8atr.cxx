@@ -1138,12 +1138,12 @@ void WW8AttributeOutput::StartRun( const SwRedlineData* pRedlineData, sal_Int32 
 {
     if (pRedlineData)
     {
-        const OUString &rComment = pRedlineData->GetComment();
+        const OUString sComment = WW8_WrPlcAnnotations::GetRedlineComment(*pRedlineData);
         //Only possible to export to main text
-        if (!rComment.isEmpty() && (m_rWW8Export.m_nTextTyp == TXT_MAINTEXT) &&
+        if (!sComment.isEmpty() && (m_rWW8Export.m_nTextTyp == TXT_MAINTEXT) &&
             // tdf#153016 don't export the new automatic comments added by tdf#148032
-            rComment != SwResId(STR_REDLINE_COMMENT_DELETED) &&
-            rComment != SwResId(STR_REDLINE_COMMENT_ADDED))
+            sComment != SwResId(STR_REDLINE_COMMENT_DELETED) &&
+            sComment != SwResId(STR_REDLINE_COMMENT_ADDED))
         {
             if (m_rWW8Export.m_pAtn->IsNewRedlineComment(pRedlineData))
             {
