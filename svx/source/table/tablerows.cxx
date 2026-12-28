@@ -88,6 +88,8 @@ void SAL_CALL TableRows::removeByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 
 sal_Int32 SAL_CALL TableRows::getCount()
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     return mxTableModel->getRowCount();
 }
@@ -95,6 +97,8 @@ sal_Int32 SAL_CALL TableRows::getCount()
 
 Any SAL_CALL TableRows::getByIndex( sal_Int32 Index )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     return Any( Reference< XCellRange >( static_cast< XCellRange* >( mxTableModel->getRow( Index ).get() ) ) );
 }
@@ -112,6 +116,8 @@ Type SAL_CALL TableRows::getElementType()
 
 sal_Bool SAL_CALL TableRows::hasElements()
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     return mxTableModel->getRowCount() != 0;
 }

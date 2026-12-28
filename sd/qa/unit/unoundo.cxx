@@ -21,6 +21,7 @@
 #include <com/sun/star/drawing/XMasterPagesSupplier.hpp>
 #include <com/sun/star/drawing/XShapeGrouper.hpp>
 #include <com/sun/star/frame/XStorable.hpp>
+#include <com/sun/star/lang/IndexOutOfBoundsException.hpp>
 #include <com/sun/star/presentation/AnimationEffect.hpp>
 #include <com/sun/star/presentation/ClickAction.hpp>
 #include <com/sun/star/presentation/XPresentationPage.hpp>
@@ -31,8 +32,11 @@
 #include <comphelper/processfactory.hxx>
 #include <comphelper/propertyvalue.hxx>
 #include <tools/stream.hxx>
+#include <vcl/svapp.hxx>
 
+#include <chrono>
 #include <functional>
+#include <future>
 
 using namespace css;
 
@@ -482,6 +486,31 @@ CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testReadGluePointsOfCustomShape)
     });
 
     CPPUNIT_ASSERT_EQUAL(sal_Int32(0), undoManager()->getAllUndoActionTitles().getLength());
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testTableAccessWaits)
+{
+    // Given a table and the main lock held here, when another thread asks for a row or a column,
+    // then it has to wait, because the table may just be changing.
+    createDeck();
+    auto xTable = table().queryThrow<table::XTable>();
+    const uno::Reference<container::XIndexAccess> xRows(xTable->getRows());
+    const uno::Reference<container::XIndexAccess> xColumns(xTable->getColumns());
+    CPPUNIT_ASSERT_THROW(xRows->getByIndex(2), lang::IndexOutOfBoundsException);
+    CPPUNIT_ASSERT_THROW(xRows->getByIndex(-1), lang::IndexOutOfBoundsException);
+    CPPUNIT_ASSERT_THROW(xColumns->getByIndex(2), lang::IndexOutOfBoundsException);
+
+    for (const auto& xParts : { xRows, xColumns })
+    {
+        auto aRead = std::async(std::launch::async, [&xParts] { return xParts->getByIndex(0); });
+        const bool bWaited
+            = aRead.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout;
+        {
+            SolarMutexReleaser aReleaser;
+            CPPUNIT_ASSERT(aRead.get().hasValue());
+        }
+        CPPUNIT_ASSERT(bWaited);
+    }
 }
 
 CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testOff)
