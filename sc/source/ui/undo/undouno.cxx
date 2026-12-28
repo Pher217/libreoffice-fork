@@ -210,16 +210,15 @@ void setRecording(ScDocShell& rDocShell, bool bRecord)
         = bRecord ? rDocShell.MakeDrawLayer() : rDocShell.GetDocument().GetDrawLayer();
     if (!pDrawLayer)
         return;
-    if (svx::UnoUndoRecorder* pRecorder = pDrawLayer->GetUnoUndoRecorder())
-        pRecorder->finish();
-    pDrawLayer->SetUnoUndoRecorder(
-        bRecord ? std::make_unique<Recorder>(*pDrawLayer, *rDocShell.GetUndoManager()) : nullptr);
+    svx::UnoUndoRecorder::set(*pDrawLayer, bRecord, [&rDocShell, pDrawLayer] {
+        return std::make_unique<Recorder>(*pDrawLayer, *rDocShell.GetUndoManager());
+    });
 }
 
 bool isRecording(const ScDocShell& rDocShell)
 {
     const ScDrawLayer* pDrawLayer = rDocShell.GetDocument().GetDrawLayer();
-    return pDrawLayer && pDrawLayer->GetUnoUndoRecorder();
+    return pDrawLayer && svx::UnoUndoRecorder::isOn(*pDrawLayer);
 }
 
 void condFormatsChange(ScDocShell& rDocShell, SCTAB nTab)

@@ -142,10 +142,32 @@ UnoUndoRecorder::UnoUndoRecorder(SdrModel& rModel, SfxUndoManager& rUndoManager)
 
 UnoUndoRecorder::~UnoUndoRecorder() = default;
 
+void UnoUndoRecorder::set(SdrModel& rModel, bool bRecord,
+                          const std::function<std::unique_ptr<UnoUndoRecorder>()>& rCreate)
+{
+    UnoUndoRecorder* pRecorder = rModel.GetUnoUndoRecorder();
+    if (pRecorder)
+    {
+        pRecorder->finish();
+        pRecorder->mbOn = bRecord;
+        // At the end of a step inside of another one, the outer one still needs what is known.
+        if (!bRecord && pRecorder->mrUndoManager.GetListActionDepth() <= 1)
+            rModel.SetUnoUndoRecorder(nullptr);
+    }
+    else if (bRecord)
+        rModel.SetUnoUndoRecorder(rCreate());
+}
+
+bool UnoUndoRecorder::isOn(const SdrModel& rModel)
+{
+    const UnoUndoRecorder* pRecorder = rModel.GetUnoUndoRecorder();
+    return pRecorder && pRecorder->mbOn;
+}
+
 UnoUndoRecorder* UnoUndoRecorder::get(const SdrModel& rModel)
 {
     UnoUndoRecorder* pRecorder = rModel.GetUnoUndoRecorder();
-    if (!pRecorder)
+    if (!pRecorder || !pRecorder->mbOn)
         return nullptr;
     const SfxUndoManager& rManager = pRecorder->mrUndoManager;
     const bool bRecord = rModel.IsUndoEnabled() && rManager.IsUndoEnabled() && !rManager.IsDoing()
@@ -241,12 +263,20 @@ void UnoUndoRecorder::finish()
             break;
         mrUndoManager.RemoveLastUndoAction();
     }
+    // An open step counts already.
+    const size_t nStep = mrUndoManager.GetUndoActionCount(SfxUndoManager::TopLevel);
+    if (nStep != mnStep)
+        maDerivedBefore.clear();
+    mnStep = nStep;
+    maDerivedBefore.insert(maDerivedBefore.end(), maDerived.begin(), maDerived.end());
+    maDerived.clear();
     // The last action of the step is the last one to be redone.
     if (mrUndoManager.IsInListAction() && mrUndoManager.GetUndoActionCount())
     {
-        std::sort(maDerived.begin(), maDerived.end());
-        maDerived.erase(std::unique(maDerived.begin(), maDerived.end()), maDerived.end());
-        for (const rtl::Reference<SdrObject>& rObject : maDerived)
+        std::sort(maDerivedBefore.begin(), maDerivedBefore.end());
+        maDerivedBefore.erase(std::unique(maDerivedBefore.begin(), maDerivedBefore.end()),
+                              maDerivedBefore.end());
+        for (const rtl::Reference<SdrObject>& rObject : maDerivedBefore)
         {
             if (!rObject->IsInserted())
                 continue;
@@ -255,7 +285,6 @@ void UnoUndoRecorder::finish()
             mrModel.AddUndo(std::make_unique<SdrUndoUnoObject>(*rObject));
         }
     }
-    maDerived.clear();
 }
 
 struct SdrUndoUnoObject::State

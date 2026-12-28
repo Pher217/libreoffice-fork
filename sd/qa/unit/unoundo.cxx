@@ -13,6 +13,7 @@
 #include <com/sun/star/container/XEnumerationAccess.hpp>
 #include <com/sun/star/container/XIdentifierContainer.hpp>
 #include <com/sun/star/container/XIndexContainer.hpp>
+#include <com/sun/star/document/XEventsSupplier.hpp>
 #include <com/sun/star/drawing/FillStyle.hpp>
 #include <com/sun/star/drawing/GluePoint2.hpp>
 #include <com/sun/star/drawing/ShapeCollection.hpp>
@@ -23,6 +24,7 @@
 #include <com/sun/star/frame/XStorable.hpp>
 #include <com/sun/star/lang/IndexOutOfBoundsException.hpp>
 #include <com/sun/star/presentation/AnimationEffect.hpp>
+#include <com/sun/star/presentation/AnimationSpeed.hpp>
 #include <com/sun/star/presentation/ClickAction.hpp>
 #include <com/sun/star/presentation/XPresentationPage.hpp>
 #include <com/sun/star/style/XStyleFamiliesSupplier.hpp>
@@ -511,6 +513,37 @@ CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testTableAccessWaits)
         }
         CPPUNIT_ASSERT(bWaited);
     }
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testStepInsideStep)
+{
+    // Given a step that changes or makes a table, when another step inside of it only reads and
+    // turns recording off, then Undo and Redo of the outer one are as exact as without it.
+    const auto readInside = [this] {
+        undoManager()->enterUndoContext(u"inner"_ustr);
+        record(true);
+        shape(0, 2)->getPropertyValue(u"FillColor"_ustr);
+        record(false);
+        undoManager()->leaveUndoContext();
+        record(true);
+    };
+    check("rows and columns", [&] {
+        auto xTable = table().queryThrow<table::XTable>();
+        xTable->getRows()->insertByIndex(1, 2);
+        xTable->getColumns()->removeByIndex(0, 1);
+        table()->getCellByPosition(0, 1).queryThrow<text::XTextRange>()->setString(u"x"_ustr);
+        readInside();
+    });
+    check("new", [&] {
+        auto xTable = add(page(1), u"TableShape"_ustr, { 1000, 1000 }, { 8000, 1000 });
+        uno::Reference<table::XTable> xModel(xTable->getPropertyValue(u"Model"_ustr),
+                                             uno::UNO_QUERY_THROW);
+        xModel->getRows()->insertByIndex(0, 2);
+        xModel->getColumns()->insertByIndex(0, 1);
+        xModel->getCellByPosition(0, 0).queryThrow<text::XTextRange>()->setString(u"x"_ustr);
+        xTable.queryThrow<drawing::XShape>()->setSize({ 9000, 3000 });
+        readInside();
+    });
 }
 
 CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testOff)

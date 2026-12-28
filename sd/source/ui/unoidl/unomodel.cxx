@@ -2887,12 +2887,11 @@ void SAL_CALL SdXImpressDocument::setPropertyValue( const OUString& aPropertyNam
             if( !(aValue >>= bRecord) )
                 throw lang::IllegalArgumentException();
 
-            if (svx::UnoUndoRecorder* pRecorder = mpDoc->GetUnoUndoRecorder())
-                pRecorder->finish();
-            SfxUndoManager* pManager = mpDoc->GetSdrUndoManager();
-            mpDoc->SetUnoUndoRecorder(bRecord && pManager
-                                          ? std::make_unique<svx::UnoUndoRecorder>(*mpDoc, *pManager)
-                                          : nullptr);
+            svx::UnoUndoRecorder::set(*mpDoc, bRecord, [this] {
+                SfxUndoManager* pManager = mpDoc->GetSdrUndoManager();
+                return pManager ? std::make_unique<svx::UnoUndoRecorder>(*mpDoc, *pManager)
+                                : nullptr;
+            });
             // The document itself has not changed.
             return;
         }
@@ -3026,7 +3025,7 @@ uno::Any SAL_CALL SdXImpressDocument::getPropertyValue( const OUString& Property
                 break;
             }
         case WID_MODEL_RECORDUNOUNDO:
-            aAny <<= mpDoc->GetUnoUndoRecorder() != nullptr;
+            aAny <<= svx::UnoUndoRecorder::isOn(*mpDoc);
             break;
         case WID_MODEL_INTEROPGRABBAG:
             getGrabBagItem(aAny);

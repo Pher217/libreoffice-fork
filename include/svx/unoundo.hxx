@@ -65,6 +65,12 @@ public:
     UnoUndoRecorder(const UnoUndoRecorder&) = delete;
     UnoUndoRecorder& operator=(const UnoUndoRecorder&) = delete;
 
+    /** Turns recording on or off for the model, at the start and the end of a step. That may be a
+        step inside of another one, which goes on afterwards. rCreate makes the recorder. */
+    static void set(SdrModel& rModel, bool bRecord,
+                    const std::function<std::unique_ptr<UnoUndoRecorder>()>& rCreate);
+    static bool isOn(const SdrModel& rModel);
+
     /// The recorder of the model, or null while nothing is to be recorded.
     static UnoUndoRecorder* get(const SdrModel& rModel);
 
@@ -82,27 +88,29 @@ public:
         The action has to keep pOf alive. */
     void once(const void* pOf, const std::function<void()>& rAdd);
 
-    /** To be called at the end, inside of the undo context.
-
-        Takes off the top of the list what has changed nothing after all, so that a call without
-        effect leaves no step behind. */
-    void finish();
-
 protected:
     /// The state inside an action of the undo list, if it is one.
     virtual const UnoUndoState* getState(const SfxUndoAction& rAction) const;
 
 private:
     std::pair<size_t, size_t> getPosition() const;
+    /** At the end, inside of the undo context: takes off the top of the list what has changed
+        nothing after all, so that a call without effect leaves no step behind. */
+    void finish();
 
     SdrModel& mrModel;
     SfxUndoManager& mrUndoManager;
+    bool mbOn = true;
     /// Whose state is saved, as long as the list has not grown past maPosition.
     std::vector<const void*> maSaved;
     std::pair<size_t, size_t> maPosition;
     /** Objects that LibreOffice would not bring back exactly with Redo: it puts a new object in and
         a table together again, and lets both adapt to their texts. */
     std::vector<rtl::Reference<SdrObject>> maDerived;
+    /// Those from before recording was turned on or off again in the same step, a step inside of
+    /// it included, and which step that is.
+    std::vector<rtl::Reference<SdrObject>> maDerivedBefore;
+    size_t mnStep = 0;
 };
 
 /** Everything about a drawing object, and about the objects inside of it. */
