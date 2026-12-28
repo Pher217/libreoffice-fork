@@ -533,6 +533,37 @@ CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testEndOfCallKeepsSheetInFront)
     CPPUNIT_ASSERT_EQUAL(sal_Int32(1), undoManager()->getAllUndoActionTitles().getLength());
 }
 
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testFormatsWithoutChange)
+{
+    // Given conditional formats of every kind, when a call sets what they have already, then no
+    // step is left; but it is when only the length of the bars differs.
+    createWorkbook(false);
+    auto xFormat = addEveryKind();
+    const std::vector<OUString> aKinds{ u"StyleName"_ustr, u""_ustr, u"ShowValue"_ustr,
+                                        u"ShowValue"_ustr, u"StyleName"_ustr };
+    for (size_t i = 0; i < aKinds.size(); ++i)
+    {
+        uno::Reference<beans::XPropertySet> xEntry(xFormat->getByIndex(i), uno::UNO_QUERY_THROW);
+        const OUString& rName = aKinds[i];
+        call([&] {
+            if (rName.isEmpty())
+            {
+                uno::Sequence<uno::Reference<sheet::XColorScaleEntry>> aEntries;
+                xEntry->getPropertyValue(u"ColorScaleEntries"_ustr) >>= aEntries;
+                aEntries[0]->setColor(aEntries[0]->getColor());
+            }
+            else
+                xEntry->setPropertyValue(rName, xEntry->getPropertyValue(rName));
+        });
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("kind " + std::to_string(i), sal_Int32(0),
+                                     undoManager()->getAllUndoActionTitles().getLength());
+    }
+
+    uno::Reference<beans::XPropertySet> xBars(xFormat->getByIndex(2), uno::UNO_QUERY_THROW);
+    call([&] { xBars->setPropertyValue(u"MinimumLength"_ustr, uno::Any(25.0)); });
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), undoManager()->getAllUndoActionTitles().getLength());
+}
+
 CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testFormatEntriesWait)
 {
     // Given the main lock held here, when another thread sets a part of a colour scale, of data

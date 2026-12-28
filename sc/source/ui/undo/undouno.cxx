@@ -9,6 +9,7 @@
 
 #include <undouno.hxx>
 
+#include <colorscale.hxx>
 #include <conditio.hxx>
 #include <docsh.hxx>
 #include <document.hxx>
@@ -16,6 +17,7 @@
 #include <svl/undo.hxx>
 #include <svx/unoundo.hxx>
 #include <tabvwsh.hxx>
+#include <tokenarray.hxx>
 #include <undoblk.hxx>
 #include <undodraw.hxx>
 #include <viewdata.hxx>
@@ -47,6 +49,92 @@ svx::UnoUndoRecorder* getRecorder(ScDocShell& rDocShell)
     return pDrawLayer ? svx::UnoUndoRecorder::get(*pDrawLayer) : nullptr;
 }
 
+// ScFormatEntry::IsEqual only serves to join formats of old files: icons and dates never are equal
+// to others, and of colour scales and data bars it passes over some properties.
+
+bool isSame(const ScColorScaleEntry& rOne, const ScColorScaleEntry& rOther)
+{
+    if (rOne.GetType() != rOther.GetType() || rOne.GetMode() != rOther.GetMode()
+        || rOne.GetColor() != rOther.GetColor())
+        return false;
+    if (rOne.GetType() != COLORSCALE_FORMULA)
+        return rOne.GetValue() == rOther.GetValue();
+    const ScTokenArray* pOne = rOne.GetFormula();
+    const ScTokenArray* pOther = rOther.GetFormula();
+    return pOne && pOther ? pOne->EqualTokens(pOther) : pOne == pOther;
+}
+
+template <class Iterator>
+bool isSame(Iterator aOne, const Iterator& rOneEnd, Iterator aOther, const Iterator& rOtherEnd)
+{
+    return std::equal(aOne, rOneEnd, aOther, rOtherEnd, [](const auto& rLeft, const auto& rRight) {
+        return isSame(*rLeft, *rRight);
+    });
+}
+
+bool isSame(const ScDataBarFormatData& rOne, const ScDataBarFormatData& rOther)
+{
+    return rOne.maPositiveColor == rOther.maPositiveColor
+           && rOne.mxNegativeColor == rOther.mxNegativeColor
+           && rOne.maAxisColor == rOther.maAxisColor && rOne.mbGradient == rOther.mbGradient
+           && rOne.mbNeg == rOther.mbNeg && rOne.meAxisPosition == rOther.meAxisPosition
+           && rOne.mnMinLength == rOther.mnMinLength && rOne.mnMaxLength == rOther.mnMaxLength
+           && rOne.mbOnlyBar == rOther.mbOnlyBar
+           && isSame(*rOne.mpUpperLimit, *rOther.mpUpperLimit)
+           && isSame(*rOne.mpLowerLimit, *rOther.mpLowerLimit);
+}
+
+bool isSame(const ScIconSetFormatData& rOne, const ScIconSetFormatData& rOther)
+{
+    return rOne.eIconSetType == rOther.eIconSetType && rOne.mbShowValue == rOther.mbShowValue
+           && rOne.mbReverse == rOther.mbReverse && rOne.mbCustom == rOther.mbCustom
+           && rOne.maCustomVector == rOther.maCustomVector
+           && isSame(rOne.m_Entries.begin(), rOne.m_Entries.end(), rOther.m_Entries.begin(),
+                     rOther.m_Entries.end());
+}
+
+bool isSame(const ScFormatEntry& rOne, const ScFormatEntry& rOther)
+{
+    if (rOne.GetType() != rOther.GetType())
+        return false;
+    switch (rOne.GetType())
+    {
+        case ScFormatEntry::Type::Colorscale:
+        {
+            const auto& rScale = static_cast<const ScColorScaleFormat&>(rOne);
+            const auto& rOtherScale = static_cast<const ScColorScaleFormat&>(rOther);
+            return isSame(rScale.begin(), rScale.end(), rOtherScale.begin(), rOtherScale.end());
+        }
+        case ScFormatEntry::Type::Databar:
+            return isSame(*static_cast<const ScDataBarFormat&>(rOne).GetDataBarData(),
+                          *static_cast<const ScDataBarFormat&>(rOther).GetDataBarData());
+        case ScFormatEntry::Type::Iconset:
+            return isSame(*static_cast<const ScIconSetFormat&>(rOne).GetIconSetData(),
+                          *static_cast<const ScIconSetFormat&>(rOther).GetIconSetData());
+        case ScFormatEntry::Type::Date:
+        {
+            const auto& rDate = static_cast<const ScCondDateFormatEntry&>(rOne);
+            const auto& rOtherDate = static_cast<const ScCondDateFormatEntry&>(rOther);
+            return rDate.GetDateType() == rOtherDate.GetDateType()
+                   && rDate.GetStyleName() == rOtherDate.GetStyleName();
+        }
+        default:
+            return rOne.IsEqual(rOther, false);
+    }
+}
+
+bool isSame(const ScConditionalFormat& rOne, const ScConditionalFormat& rOther)
+{
+    if (rOne.size() != rOther.size())
+        return false;
+    for (size_t i = 0; i < rOne.size(); ++i)
+    {
+        if (!isSame(*rOne.GetEntry(i), *rOther.GetEntry(i)))
+            return false;
+    }
+    return true;
+}
+
 class UndoCondFormats final : public ScUndoConditionalFormat, public svx::UnoUndoState
 {
 public:
@@ -71,7 +159,7 @@ public:
                           [](const auto& rThen, const auto& rNow) {
                               return rThen->GetKey() == rNow->GetKey()
                                      && rThen->GetRange() == rNow->GetRange()
-                                     && rThen->EqualEntries(*rNow);
+                                     && isSame(*rThen, *rNow);
                           });
     }
 };
