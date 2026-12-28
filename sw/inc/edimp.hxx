@@ -53,4 +53,11 @@ private:
     o3tl::sorted_vector<SwPamRange> maVector;
 };
 
+namespace sw
+{
+/// If the selection starts at the first cell of a table and ends behind it: the start node of that
+/// table, or of the outermost table or section around it that the selection covers as well.
+SwNode* FindTableAtSelectionStart(const SwPaM& rPam);
+}
+
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */

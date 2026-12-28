@@ -26,6 +26,7 @@
 #include <IDocumentRedlineAccess.hxx>
 #include <IDocumentFieldsAccess.hxx>
 #include <pam.hxx>
+#include <edimp.hxx>
 #include <editsh.hxx>
 #include <frmfmt.hxx>
 #include <rootfrm.hxx>
@@ -236,6 +237,11 @@ bool SwEditShell::CopySelToDoc( SwDoc& rInsDoc )
                                 aPaM.End()->Assign(*oSelectAll->first->GetNodes()[pSection->EndOfSectionIndex() + 1]);
                             }
                         }
+                    }
+                    else if (SwNode* pStartNd = sw::FindTableAtSelectionStart(aPaM))
+                    {
+                        // The same for a selected tracked change that starts with a table.
+                        aPaM.Start()->Assign(*pStartNd);
                     }
                     bRet = GetDoc()->getIDocumentContentOperations().CopyRange( aPaM, aPos, SwCopyFlags::CheckPosInFly)
                         || bRet;

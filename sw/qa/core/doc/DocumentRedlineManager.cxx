@@ -603,6 +603,16 @@ protected:
         dispatchCommand(mxComponent, u".uno:NextTrackedChange"_ustr, {});
     }
 
+    /// Selects the first change without the command.
+    void selectFromFirstCell()
+    {
+        SwPaM* pCursor = m_pWrtShell->GetCursor();
+        pCursor->DeleteMark();
+        pCursor->GetPoint()->Assign((*m_pRedlines)[0]->Start()->GetNode(), SwNodeOffset(2));
+        pCursor->SetMark();
+        *pCursor->GetPoint() = *(*m_pRedlines)[0]->End();
+    }
+
     void checkInserted()
     {
         CPPUNIT_ASSERT_EQUAL(sal_Int32(1), m_xTables->getCount());
@@ -686,11 +696,7 @@ CPPUNIT_TEST_FIXTURE(TrackedTableTest, testRejectSelectedInsertedTableAtDocStart
     insertTrackedTable(OUString());
 
     // WHEN it is selected from the first cell to the end of the change, and rejected:
-    SwPaM* pCursor = m_pWrtShell->GetCursor();
-    pCursor->DeleteMark();
-    pCursor->GetPoint()->Assign((*m_pRedlines)[0]->Start()->GetNode(), SwNodeOffset(2));
-    pCursor->SetMark();
-    *pCursor->GetPoint() = *(*m_pRedlines)[0]->End();
+    selectFromFirstCell();
     dispatchCommand(mxComponent, u".uno:RejectTrackedChange"_ustr, {});
 
     // THEN the table is gone, the other change is not, and that can be undone and redone.
@@ -755,6 +761,28 @@ CPPUNIT_TEST_FIXTURE(TrackedTableTest, testNextDeleteInsertedTableAtDocStart)
     // was deleted, too.
     checkRemoved();
     undoAndRedo();
+}
+
+CPPUNIT_TEST_FIXTURE(TrackedTableTest, testCopySelectedInsertedTableAtDocStart)
+{
+    // GIVEN a tracked table insertion, selected from its first cell to the end of the change:
+    insertTrackedTable(OUString());
+    selectFromFirstCell();
+
+    // WHEN it is copied, and pasted at the end of the document:
+    dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+    m_pWrtShell->GetCursor()->DeleteMark();
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    // Without the accompanying fix in place, this test would have crashed here: the cells were
+    // copied without the start node of the table.
+    dispatchCommand(mxComponent, u".uno:Paste"_ustr, {});
+
+    // THEN the table is there twice, and that can be undone and redone:
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(2), m_xTables->getCount());
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), m_xTables->getCount());
+    dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(2), m_xTables->getCount());
 }
 }
 

@@ -21,6 +21,7 @@
 #include <doc.hxx>
 #include <IDocumentUndoRedo.hxx>
 #include <IDocumentContentOperations.hxx>
+#include <edimp.hxx>
 #include <editsh.hxx>
 #include <pam.hxx>
 #include <swundo.hxx>
@@ -33,19 +34,21 @@
 #include <strings.hrc>
 #include <vector>
 
-/// Outermost table for which the selection starts at its first cell and ends behind it.
-static SwTableNode* lcl_GetTableAtSelectionStart(const SwPaM& rPam)
+SwNode* sw::FindTableAtSelectionStart(const SwPaM& rPam)
 {
     auto [pStart, pEnd] = rPam.StartEnd(); // SwPosition*
-    SwTableNode* pRet = nullptr;
-    SwTableNode* pTableNd = pStart->GetNode().FindTableNode();
-    while (pTableNd && pTableNd->EndOfSectionIndex() < pEnd->GetNodeIndex())
+    SwNode* pRet = nullptr;
+    if (pStart->GetContentIndex() != 0)
+        return pRet;
+    SwStartNode* pNode = pStart->GetNode().FindTableNode();
+    while (pNode && pNode->EndOfSectionIndex() < pEnd->GetNodeIndex())
     {
-        SwNodeIndex aFirst(*pTableNd);
-        if (pStart->GetContentIndex() != 0 || SwNodes::GoNext(&aFirst) != &pStart->GetNode())
+        SwNodeIndex aFirst(*pNode);
+        if (SwNodes::GoNext(&aFirst) != &pStart->GetNode())
             break;
-        pRet = pTableNd;
-        pTableNd = pTableNd->StartOfSectionNode()->FindTableNode();
+        if (pNode->IsTableNode() || pNode->IsSectionNode())
+            pRet = pNode;
+        pNode = pNode->StartOfSectionNode();
     }
     return pRet;
 }
@@ -135,11 +138,11 @@ void SwEditShell::DeleteSel(SwPaM& rPam, bool const isArtificialSelection, bool 
             pNewPam->Start()->Assign(*oSelectAll->first);
             pPam = &*pNewPam;
         }
-        else if (SwTableNode* pTableNd = lcl_GetTableAtSelectionStart(rPam))
+        else if (SwNode* pStartNd = sw::FindTableAtSelectionStart(rPam))
         {
             // The same for a selected tracked change that starts with a table.
             pNewPam.emplace(*rPam.GetMark(), *rPam.GetPoint());
-            pNewPam->Start()->Assign(*pTableNd);
+            pNewPam->Start()->Assign(*pStartNd);
             pPam = &*pNewPam;
         }
         // delete everything

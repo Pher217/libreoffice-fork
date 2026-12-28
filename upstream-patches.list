@@ -193,9 +193,11 @@ sw/qa/core/undo/undo.cxx
 # Writer: reject a tracked section at the end of the document.
 sw/source/core/doc/DocumentRedlineManager.cxx
 sw/qa/core/doc/DocumentRedlineManager.cxx
-# Writer: select, reject, accept and delete a tracked change that starts with a table.
+# Writer: select, reject, accept, delete and copy a tracked change that starts with a table.
 # Part of the repair and its tests are in the two DocumentRedlineManager.cxx above.
+sw/inc/edimp.hxx
 sw/source/core/crsr/crstrvl.cxx
 sw/source/core/edit/eddel.cxx
+sw/source/core/edit/edglss.cxx
 # Writer: Redo of a paste, after the bookmark of the copied text is gone.
 sw/source/core/undo/rolbck.cxx
