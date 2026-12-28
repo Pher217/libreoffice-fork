@@ -20,6 +20,8 @@
 #include <sal/config.h>
 
 #include <com/sun/star/lang/NoSupportException.hpp>
+
+#include <vcl/svapp.hxx>
 #include <svx/svdotable.hxx>
 #include "cellcursor.hxx"
 #include "tablelayouter.hxx"
@@ -237,6 +239,8 @@ bool CellCursor::GetMergedSelection( CellPos& rStart, CellPos& rEnd )
 
 void SAL_CALL CellCursor::merge(  )
 {
+    ::SolarMutexGuard aGuard;
+
     CellPos aStart, aEnd;
     if( !GetMergedSelection( aStart, aEnd ) )
         throw NoSupportException();
@@ -499,6 +503,8 @@ void CellCursor::split_vertical( sal_Int32 nRows )
 
 void SAL_CALL CellCursor::split( sal_Int32 nColumns, sal_Int32 nRows )
 {
+    ::SolarMutexGuard aGuard;
+
     if( (nColumns < 0) || (nRows < 0) )
         throw IllegalArgumentException();
 

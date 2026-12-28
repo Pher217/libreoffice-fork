@@ -21,6 +21,8 @@
 #include <com/sun/star/lang/DisposedException.hpp>
 #include <com/sun/star/lang/IndexOutOfBoundsException.hpp>
 
+#include <vcl/svapp.hxx>
+
 #include <tablemodel.hxx>
 #include "tablecolumn.hxx"
 #include "tableundo.hxx"
@@ -140,6 +142,8 @@ void SAL_CALL TableColumn::setName( const OUString& aName )
 
 void SAL_CALL TableColumn::setFastPropertyValue( sal_Int32 nHandle, const Any& aValue )
 {
+    ::SolarMutexGuard aGuard;
+
     bool bOk = false;
     bool bChange = false;
 

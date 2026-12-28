@@ -20,6 +20,8 @@
 
 #include <com/sun/star/lang/DisposedException.hpp>
 
+#include <vcl/svapp.hxx>
+
 #include <tablemodel.hxx>
 #include <utility>
 #include "tablerow.hxx"
@@ -63,6 +65,8 @@ void TableRows::throwIfDisposed() const
 
 void SAL_CALL TableRows::insertByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     mxTableModel->RecordUnoChange();
     mxTableModel->insertRows( nIndex, nCount );
@@ -71,6 +75,8 @@ void SAL_CALL TableRows::insertByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 
 void SAL_CALL TableRows::removeByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     mxTableModel->RecordUnoChange();
     mxTableModel->removeRows( nIndex, nCount );

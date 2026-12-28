@@ -21,6 +21,8 @@
 #include <com/sun/star/lang/DisposedException.hpp>
 #include <com/sun/star/lang/IndexOutOfBoundsException.hpp>
 
+#include <vcl/svapp.hxx>
+
 #include <cell.hxx>
 #include "tablerow.hxx"
 #include "tableundo.hxx"
@@ -205,6 +207,8 @@ void SAL_CALL TableRow::setName( const OUString& aName )
 
 void SAL_CALL TableRow::setFastPropertyValue( sal_Int32 nHandle, const Any& aValue )
 {
+    ::SolarMutexGuard aGuard;
+
     if(!mxTableModel.is() || nullptr == mxTableModel->getSdrTableObj())
         return;
 

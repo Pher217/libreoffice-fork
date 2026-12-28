@@ -1635,6 +1635,8 @@ Any SAL_CALL Cell::getPropertyDefault( const OUString& aPropertyName )
 
 void SAL_CALL Cell::setAllPropertiesToDefault()
 {
+    ::SolarMutexGuard aGuard;
+
     RecordUnoChange();
     mpProperties.reset(new sdr::properties::CellProperties( static_cast< SdrTableObj& >( GetObject() ), this ));
 
@@ -1684,6 +1686,8 @@ Sequence< Any > SAL_CALL Cell::getPropertyDefaults( const Sequence< OUString >& 
 
 void SAL_CALL Cell::insertTextContent( const Reference< XTextRange >& xRange, const Reference< XTextContent >& xContent, sal_Bool bAbsorb )
 {
+    ::SolarMutexGuard aGuard;
+
     SvxUnoTextBase::insertTextContent( xRange, xContent, bAbsorb );
     notifyModified();
 }
@@ -1691,6 +1695,8 @@ void SAL_CALL Cell::insertTextContent( const Reference< XTextRange >& xRange, co
 
 void SAL_CALL Cell::removeTextContent( const Reference< XTextContent >& xContent )
 {
+    ::SolarMutexGuard aGuard;
+
     SvxUnoTextBase::removeTextContent( xContent );
     notifyModified();
 }
@@ -1701,6 +1707,8 @@ void SAL_CALL Cell::removeTextContent( const Reference< XTextContent >& xContent
 
 void SAL_CALL Cell::insertString( const Reference< XTextRange >& xRange, const OUString& aString, sal_Bool bAbsorb )
 {
+    ::SolarMutexGuard aGuard;
+
     SvxUnoTextBase::insertString( xRange, aString, bAbsorb );
     notifyModified();
 }
@@ -1708,6 +1716,8 @@ void SAL_CALL Cell::insertString( const Reference< XTextRange >& xRange, const O
 
 void SAL_CALL Cell::insertControlCharacter( const Reference< XTextRange >& xRange, sal_Int16 nControlCharacter, sal_Bool bAbsorb )
 {
+    ::SolarMutexGuard aGuard;
+
     SvxUnoTextBase::insertControlCharacter( xRange, nControlCharacter, bAbsorb );
     notifyModified();
 }
@@ -1725,6 +1735,8 @@ OUString SAL_CALL Cell::getString(  )
 
 void SAL_CALL Cell::setString( const OUString& aString )
 {
+    ::SolarMutexGuard aGuard;
+
     SvxUnoTextBase::setString( aString );
     notifyModified();
 }

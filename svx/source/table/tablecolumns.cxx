@@ -21,6 +21,8 @@
 #include <com/sun/star/lang/DisposedException.hpp>
 #include <com/sun/star/lang/IndexOutOfBoundsException.hpp>
 
+#include <vcl/svapp.hxx>
+
 #include <tablemodel.hxx>
 #include <utility>
 #include "tablecolumns.hxx"
@@ -64,6 +66,8 @@ void TableColumns::throwIfDisposed() const
 
 void SAL_CALL TableColumns::insertByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     mxTableModel->RecordUnoChange();
     mxTableModel->insertColumns( nIndex, nCount );
@@ -72,6 +76,8 @@ void SAL_CALL TableColumns::insertByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 
 void SAL_CALL TableColumns::removeByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     mxTableModel->RecordUnoChange();
     mxTableModel->removeColumns( nIndex, nCount );
