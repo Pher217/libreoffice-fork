@@ -26,6 +26,7 @@
 #include <svx/svdotable.hxx>
 #include <svx/svdobj.hxx>
 #include <svx/svdundo.hxx>
+#include <svx/unoundo.hxx>
 #include <svx/sdrobjectuser.hxx>
 #include <unotools/weakref.hxx>
 
@@ -34,7 +35,7 @@
 
 namespace sdr::table {
 
-class CellUndo : public SdrUndoAction, public sdr::ObjectUser
+class CellUndo : public SdrUndoAction, public sdr::ObjectUser, public svx::UnoUndoState
 {
 public:
     CellUndo( SdrObject* pObj, const CellRef& xCell );
@@ -43,6 +44,7 @@ public:
     virtual void            Undo() override;
     virtual void            Redo() override;
     virtual bool            Merge( SfxUndoAction *pNextAction ) override;
+    virtual bool            isCurrent() const override;
 
     void dispose();
     virtual void ObjectInDestruction(const SdrObject& rObject) override;
@@ -71,7 +73,7 @@ private:
     };
 
     void setDataToCell( const Data& rData );
-    void getDataFromCell( Data& rData );
+    void getDataFromCell( Data& rData ) const;
 
     unotools::WeakReference<SdrObject> mxObjRef;
     CellRef mxCell;
@@ -221,13 +223,14 @@ private:
     bool mbHasRedoData;
 };
 
-class TableStyleUndo : public SdrUndoAction
+class TableStyleUndo : public SdrUndoAction, public svx::UnoUndoState
 {
 public:
     explicit TableStyleUndo( const SdrTableObj& rTableObj );
 
     virtual void            Undo() override;
     virtual void            Redo() override;
+    virtual bool            isCurrent() const override;
 
 private:
     unotools::WeakReference<SdrTableObj> mxObjRef;
@@ -239,7 +242,7 @@ private:
     };
 
     void setData( const Data& rData );
-    void getData( Data& rData );
+    void getData( Data& rData ) const;
 
     Data maUndoData;
     Data maRedoData;

@@ -244,6 +244,7 @@ void SAL_CALL CellCursor::merge(  )
     if( !mxTable.is() || (mxTable->getSdrTableObj() == nullptr) )
         throw DisposedException();
 
+    mxTable->RecordUnoChange();
     SdrModel& rModel(mxTable->getSdrTableObj()->getSdrModelFromSdrObject());
     const bool bUndo(mxTable->getSdrTableObj()->IsInserted() && rModel.IsUndoEnabled());
 
@@ -504,6 +505,7 @@ void SAL_CALL CellCursor::split( sal_Int32 nColumns, sal_Int32 nRows )
     if( !mxTable.is() || (mxTable->getSdrTableObj() == nullptr) )
         throw DisposedException();
 
+    mxTable->RecordUnoChange();
     SdrModel& rModel(mxTable->getSdrTableObj()->getSdrModelFromSdrObject());
     const bool bUndo(mxTable->getSdrTableObj()->IsInserted() && rModel.IsUndoEnabled());
 

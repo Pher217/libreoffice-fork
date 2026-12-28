@@ -65,6 +65,7 @@ void TableColumns::throwIfDisposed() const
 void SAL_CALL TableColumns::insertByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 {
     throwIfDisposed();
+    mxTableModel->RecordUnoChange();
     mxTableModel->insertColumns( nIndex, nCount );
 }
 
@@ -72,6 +73,7 @@ void SAL_CALL TableColumns::insertByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 void SAL_CALL TableColumns::removeByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 {
     throwIfDisposed();
+    mxTableModel->RecordUnoChange();
     mxTableModel->removeColumns( nIndex, nCount );
 }
 

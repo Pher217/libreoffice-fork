@@ -168,6 +168,10 @@ public:
     SVX_DLLPRIVATE virtual void SetOutlinerParaObject( std::optional<OutlinerParaObject> pTextObject ) override;
 
     SVX_DLLPRIVATE void AddUndo();
+    /// Saves the state of the cell, if changes over UNO are to be undone.
+    SVX_DLLPRIVATE void RecordUnoChange();
+    /// See SvxShapeText::RenewText.
+    SVX_DLLPRIVATE void RenewText();
 
     using SvxUnoTextRangeBase::setPropertyValue;
     using SvxUnoTextRangeBase::getPropertyValue;

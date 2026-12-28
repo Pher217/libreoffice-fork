@@ -402,6 +402,7 @@ $(eval $(call gb_Library_add_exception_objects,svxcore,\
     svx/source/svdraw/svdtext \
     svx/source/svdraw/svdtrans \
     svx/source/svdraw/svdundo \
+    svx/source/svdraw/svdunoundo \
     svx/source/svdraw/svdview \
     svx/source/svdraw/svdviter \
     svx/source/svdraw/svdxcgv \

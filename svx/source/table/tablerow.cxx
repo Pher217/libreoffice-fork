@@ -212,6 +212,7 @@ void SAL_CALL TableRow::setFastPropertyValue( sal_Int32 nHandle, const Any& aVal
     SdrModel& rModel(rTableObj.getSdrModelFromSdrObject());
     bool bOk(false);
     bool bChange(false);
+    mxTableModel->RecordUnoChange();
     std::unique_ptr<TableRowUndo> pUndo;
     const bool bUndo(rTableObj.IsInserted() && rModel.IsUndoEnabled());
 

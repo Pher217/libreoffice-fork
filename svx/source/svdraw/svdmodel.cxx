@@ -47,6 +47,7 @@
 #include <svx/svdobj.hxx>
 #include <svx/svdotext.hxx>
 #include <svx/unoshape.hxx>
+#include <svx/unoundo.hxx>
 #include <textchain.hxx>
 #include <svx/svdetc.hxx>
 #include <svx/svdoutl.hxx>
@@ -94,6 +95,7 @@ struct SdrModelImpl
     o3tl::enumarray<SdrCompatibilityFlag, bool> maCompatFlags;
     std::shared_ptr<model::Theme> mpTheme;
     std::shared_ptr<svx::IThemeColorChanger> mpThemeColorChanger;
+    std::unique_ptr<svx::UnoUndoRecorder> mpUnoUndoRecorder;
 
     // A set of SdrObjects that want to BroadcastObjectChange when this is unlocked.
     std::unordered_set<rtl::Reference<SdrObject>> maDeferredChanges;
@@ -211,6 +213,8 @@ SdrModel::SdrModel(SfxItemPool* pPool, comphelper::IEmbeddedHelper* pEmbeddedHel
 void SdrModel::implDtorClearModel()
 {
     mbInDestruction = true;
+
+    mpImpl->mpUnoUndoRecorder.reset(); // may hold objects
 
     Broadcast(SdrHint(SdrHintKind::ModelCleared));
 
@@ -1966,6 +1970,21 @@ void SdrModel::SetSdrUndoManager( SfxUndoManager* pUndoManager )
 SfxUndoManager* SdrModel::GetSdrUndoManager() const
 {
     return mpImpl->mpUndoManager;
+}
+
+void SdrModel::SetUnoUndoRecorder(std::unique_ptr<svx::UnoUndoRecorder> pRecorder)
+{
+    mpImpl->mpUnoUndoRecorder = std::move(pRecorder);
+}
+
+svx::UnoUndoRecorder* SdrModel::GetUnoUndoRecorder() const
+{
+    return mpImpl->mpUnoUndoRecorder.get();
+}
+
+std::unique_ptr<svx::UnoUndoExtra> SdrModel::CreateUnoUndoExtra(SdrObject&) const
+{
+    return nullptr;
 }
 
 SdrUndoFactory& SdrModel::GetSdrUndoFactory() const

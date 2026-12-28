@@ -53,6 +53,7 @@
 #include <cell.hxx>
 #include <svx/unoshprp.hxx>
 #include <svx/unoshape.hxx>
+#include <svx/unoundo.hxx>
 #include <editeng/editobj.hxx>
 #include <editeng/borderline.hxx>
 #include <editeng/boxitem.hxx>
@@ -775,6 +776,22 @@ void Cell::SetOutlinerParaObject( std::optional<OutlinerParaObject> pTextObject 
 }
 
 
+void Cell::RecordUnoChange()
+{
+    SdrObject& rObj = GetObject();
+    if (auto pRecorder = svx::UnoUndoRecorder::get(rObj.getSdrModelFromSdrObject()))
+        pRecorder->textChanges(rObj, *this);
+}
+
+
+void Cell::RenewText()
+{
+    if (SvxEditSource* pSource = GetEditSource())
+        pSource->removeRange(this);
+    SetEditSource(new SvxTextEditSource(&GetObject(), this));
+}
+
+
 void Cell::AddUndo()
 {
     SdrObject& rObj = GetObject();
@@ -978,6 +995,8 @@ void SAL_CALL Cell::setPropertyValue( const OUString& rPropertyName, const Any& 
 
     if(mpProperties == nullptr)
         throw DisposedException();
+
+    RecordUnoChange();
 
     SfxItemSet aSet(GetObject().getSdrModelFromSdrObject().GetItemPool());
 
@@ -1260,6 +1279,8 @@ void SAL_CALL Cell::setPropertyValues( const Sequence< OUString >& aPropertyName
     if(mpProperties == nullptr)
         throw DisposedException();
 
+    RecordUnoChange();
+
     const sal_Int32 nCount = aPropertyNames.getLength();
     if (nCount != aValues.getLength())
         throw css::lang::IllegalArgumentException(u"lengths do not match"_ustr,
@@ -1531,6 +1552,8 @@ void SAL_CALL Cell::setPropertyToDefault( const OUString& PropertyName )
     if(mpProperties == nullptr)
         throw DisposedException();
 
+    RecordUnoChange();
+
     const SfxItemPropertyMapEntry* pMap = mpPropSet->getPropertyMapEntry(PropertyName);
     if( pMap )
     {
@@ -1612,6 +1635,7 @@ Any SAL_CALL Cell::getPropertyDefault( const OUString& aPropertyName )
 
 void SAL_CALL Cell::setAllPropertiesToDefault()
 {
+    RecordUnoChange();
     mpProperties.reset(new sdr::properties::CellProperties( static_cast< SdrTableObj& >( GetObject() ), this ));
 
     SdrOutliner& rOutliner = GetObject().ImpGetDrawOutliner();
