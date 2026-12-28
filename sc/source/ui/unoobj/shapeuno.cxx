@@ -45,6 +45,7 @@
 #include <fielduno.hxx>
 #include <docsh.hxx>
 #include <drwlayer.hxx>
+#include <svx/unoundo.hxx>
 #include <userdat.hxx>
 #include <unonames.hxx>
 #include <styleuno.hxx>
@@ -374,6 +375,12 @@ static awt::Point lcl_GetRelativePos( const uno::Reference< drawing::XShape >& x
 void SAL_CALL ScShapeObj::setPropertyValue(const OUString& aPropertyName, const uno::Any& aValue)
 {
     SolarMutexGuard aGuard;
+
+    if (SdrObject* pObject = GetSdrObject())
+    {
+        if (auto pRecorder = svx::UnoUndoRecorder::get(pObject->getSdrModelFromSdrObject()))
+            pRecorder->objectChanges(*pObject);
+    }
 
     if ( aPropertyName == SC_UNONAME_ANCHOR )
     {

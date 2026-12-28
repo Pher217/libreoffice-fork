@@ -71,6 +71,7 @@
 #include <basegfx/polygon/b2dpolygontools.hxx>
 
 #include <drwlayer.hxx>
+#include <svx/unoundo.hxx>
 #include <drawpage.hxx>
 #include <global.hxx>
 #include <document.hxx>
@@ -438,6 +439,75 @@ bool ScDrawLayer::HasObjects() const
             bFound = true;
 
     return bFound;
+}
+
+namespace
+{
+/// Where the object is anchored, and the macro it runs.
+class ExtraAnchor final : public svx::UnoUndoExtra
+{
+public:
+    explicit ExtraAnchor(SdrObject& rObject)
+    {
+        for (sal_uInt16 i = 0; i < rObject.GetUserDataCount(); ++i)
+        {
+            const SdrObjUserData* pData = rObject.GetUserData(i);
+            if (isOurs(pData))
+                maData.push_back(pData->Clone(&rObject));
+        }
+    }
+
+    virtual void restore(SdrObject& rObject) const override
+    {
+        if (isEqual(ExtraAnchor(rObject)))
+            return;
+        for (sal_uInt16 i = rObject.GetUserDataCount(); i-- > 0;)
+        {
+            if (isOurs(rObject.GetUserData(i)))
+                rObject.DeleteUserData(i);
+        }
+        for (const auto& rData : maData)
+            rObject.AppendUserData(rData->Clone(&rObject));
+    }
+
+    virtual bool isEqual(const svx::UnoUndoExtra& rOther) const override
+    {
+        const auto& rOtherData = static_cast<const ExtraAnchor&>(rOther).maData;
+        return std::equal(maData.begin(), maData.end(), rOtherData.begin(), rOtherData.end(),
+                          [](const auto& rOne, const auto& rTwo) { return isSame(*rOne, *rTwo); });
+    }
+
+private:
+    static bool isOurs(const SdrObjUserData* pData)
+    {
+        return pData && pData->GetInventor() == SdrInventor::ScOrSwDraw
+               && (pData->GetId() == SC_UD_OBJDATA || pData->GetId() == SC_UD_MACRODATA);
+    }
+
+    static bool isSame(const SdrObjUserData& rOne, const SdrObjUserData& rOther)
+    {
+        if (rOne.GetId() != rOther.GetId())
+            return false;
+        if (rOne.GetId() == SC_UD_MACRODATA)
+            return static_cast<const ScMacroInfo&>(rOne).GetMacro()
+                   == static_cast<const ScMacroInfo&>(rOther).GetMacro();
+        const auto& rAnchor = static_cast<const ScDrawObjData&>(rOne);
+        const auto& rOtherAnchor = static_cast<const ScDrawObjData&>(rOther);
+        return rAnchor.maStart == rOtherAnchor.maStart && rAnchor.maEnd == rOtherAnchor.maEnd
+               && rAnchor.maStartOffset == rOtherAnchor.maStartOffset
+               && rAnchor.maEndOffset == rOtherAnchor.maEndOffset
+               && rAnchor.meType == rOtherAnchor.meType
+               && rAnchor.mbResizeWithCell == rOtherAnchor.mbResizeWithCell
+               && rAnchor.getShapeRect() == rOtherAnchor.getShapeRect();
+    }
+
+    std::vector<std::unique_ptr<SdrObjUserData>> maData;
+};
+}
+
+std::unique_ptr<svx::UnoUndoExtra> ScDrawLayer::CreateUnoUndoExtra( SdrObject& rObject ) const
+{
+    return std::make_unique<ExtraAnchor>(rObject);
 }
 
 SdrModel* ScDrawLayer::AllocModel() const

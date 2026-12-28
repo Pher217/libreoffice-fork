@@ -1,0 +1,339 @@
+/* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4; fill-column: 100 -*- */
+/*
+ * This file is part of the LibreOffice project.
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ */
+
+#include "helper/qahelper.hxx"
+
+#include <com/sun/star/container/XIndexAccess.hpp>
+#include <com/sun/star/document/XUndoManagerSupplier.hpp>
+#include <com/sun/star/drawing/XDrawPageSupplier.hpp>
+#include <com/sun/star/frame/XModel.hpp>
+#include <com/sun/star/frame/XStorable.hpp>
+#include <com/sun/star/sheet/ConditionEntryType.hpp>
+#include <com/sun/star/sheet/DataBarEntryType.hpp>
+#include <com/sun/star/sheet/XConditionalFormats.hpp>
+#include <com/sun/star/sheet/XDataBarEntry.hpp>
+#include <com/sun/star/sheet/XSheetAnnotationsSupplier.hpp>
+#include <com/sun/star/sheet/XSheetCellRangeContainer.hpp>
+#include <com/sun/star/sheet/XSpreadsheetDocument.hpp>
+#include <com/sun/star/sheet/XSpreadsheetView.hpp>
+#include <com/sun/star/sheet/XViewFreezable.hpp>
+#include <com/sun/star/sheet/XViewSplitable.hpp>
+#include <com/sun/star/text/XTextRange.hpp>
+
+#include <comphelper/propertyvalue.hxx>
+#include <tools/stream.hxx>
+
+#include <functional>
+
+using namespace css;
+
+namespace
+{
+/// Undo for changes over UNO, recorded with the document property RecordUnoUndo.
+class ScUnoUndoTest : public ScModelTestBase
+{
+public:
+    ScUnoUndoTest()
+        : ScModelTestBase(u"sc/qa/unit/data"_ustr)
+    {
+    }
+
+protected:
+    uno::Reference<sheet::XSpreadsheet> sheet(sal_Int32 nSheet)
+    {
+        uno::Reference<container::XIndexAccess> xSheets(
+            mxComponent.queryThrow<sheet::XSpreadsheetDocument>()->getSheets(),
+            uno::UNO_QUERY_THROW);
+        return uno::Reference<sheet::XSpreadsheet>(xSheets->getByIndex(nSheet),
+                                                   uno::UNO_QUERY_THROW);
+    }
+    uno::Reference<drawing::XDrawPage> page(sal_Int32 nSheet)
+    {
+        return sheet(nSheet).queryThrow<drawing::XDrawPageSupplier>()->getDrawPage();
+    }
+    uno::Reference<beans::XPropertySet> shape(sal_Int32 nShape)
+    {
+        return uno::Reference<beans::XPropertySet>(page(1)->getByIndex(nShape),
+                                                   uno::UNO_QUERY_THROW);
+    }
+    uno::Reference<beans::XPropertySet> add(const OUString& rKind, awt::Point aPoint)
+    {
+        uno::Reference<drawing::XShape> xShape(
+            mxComponent.queryThrow<lang::XMultiServiceFactory>()->createInstance(
+                "com.sun.star.drawing." + rKind),
+            uno::UNO_QUERY_THROW);
+        xShape->setPosition(aPoint);
+        xShape->setSize({ 3000, 2000 });
+        page(1)->add(xShape);
+        return xShape.queryThrow<beans::XPropertySet>();
+    }
+    uno::Reference<document::XUndoManager> undoManager()
+    {
+        return mxComponent.queryThrow<document::XUndoManagerSupplier>()->getUndoManager();
+    }
+    uno::Reference<sheet::XSpreadsheetView> view()
+    {
+        return uno::Reference<sheet::XSpreadsheetView>(
+            mxComponent.queryThrow<frame::XModel>()->getCurrentController(), uno::UNO_QUERY_THROW);
+    }
+
+    /// Two sheets with values, the first in front; the second has a shape, if asked for.
+    void createWorkbook(bool bShape)
+    {
+        if (mxComponent.is())
+            dispose();
+        createScDoc();
+        mxComponent.queryThrow<sheet::XSpreadsheetDocument>()->getSheets()->insertNewByName(
+            u"Data"_ustr, 1);
+        for (sal_Int32 i = 0; i < 5; ++i)
+            sheet(1)->getCellByPosition(0, i)->setValue(i);
+        view()->setActiveSheet(sheet(0));
+        if (bShape)
+            add(u"RectangleShape"_ustr, { 6000, 500 });
+        undoManager()->clear();
+    }
+
+    /// The whole document as a flat file without its dates; of its views only the split panes.
+    OString saved()
+    {
+        const OUString aUrl = maTempFile.GetURL();
+        mxComponent.queryThrow<frame::XStorable>()->storeToURL(
+            aUrl, { comphelper::makePropertyValue(
+                      u"FilterName"_ustr, u"OpenDocument Spreadsheet Flat XML"_ustr) });
+        SvFileStream aStream(aUrl, StreamMode::READ);
+        OStringBuffer aText;
+        bool bSkip = false;
+        for (OStringBuffer aLine; aStream.ReadLine(aLine);)
+        {
+            const std::string_view aView(aLine);
+            const auto has = [&aView](std::string_view aPart) { return aView.find(aPart) != aView.npos; };
+            if (has("<office:meta>") || has("<office:settings>"))
+                bSkip = true;
+            if (!bSkip || has("Split"))
+                aText.append(aView).append('\n');
+            if (has("</office:meta>") || has("</office:settings>"))
+                bSkip = false;
+        }
+        return aText.makeStringAndClear();
+    }
+
+    static void assertSame(const std::string& rWhat, const OString& rExpected, const OString& rFound)
+    {
+        if (rExpected == rFound)
+            return;
+        sal_Int32 i = 0;
+        while (i < rExpected.getLength() && i < rFound.getLength() && rExpected[i] == rFound[i])
+            ++i;
+        const auto around = [i](const OString& r) {
+            const sal_Int32 nStart = std::max<sal_Int32>(0, i - 300);
+            return std::string(r.copy(nStart, std::min<sal_Int32>(600, r.getLength() - nStart)));
+        };
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(rWhat, around(rExpected), around(rFound));
+    }
+
+    void record(bool bRecord)
+    {
+        mxComponent.queryThrow<beans::XPropertySet>()->setPropertyValue(u"RecordUnoUndo"_ustr,
+                                                                        uno::Any(bRecord));
+    }
+
+    void call(const std::function<void()>& rChange)
+    {
+        undoManager()->enterUndoContext(u"AI Edits"_ustr);
+        record(true);
+        rChange();
+        record(false);
+        undoManager()->leaveUndoContext();
+    }
+
+    /// The user edits before the call; then one Undo, Redo, Undo, and the user's own Undo.
+    void check(const std::string& rWhat, bool bShape, const std::function<void()>& rChange)
+    {
+        createWorkbook(bShape);
+        // The first time leaves a trace in the file that nobody sees: an empty list of forms, or
+        // an empty style for cells that have had a conditional format.
+        call(rChange);
+        undoManager()->undo();
+        undoManager()->clear();
+
+        const OString aStart = saved();
+        sheet(1)->getCellByPosition(3, 0)->setValue(42);
+        const OString aBefore = saved();
+        const uno::Sequence<OUString> aTitles = undoManager()->getAllUndoActionTitles();
+        CPPUNIT_ASSERT_EQUAL(sal_Int32(1), aTitles.getLength());
+
+        call(rChange);
+        const OString aAfter = saved();
+        CPPUNIT_ASSERT_MESSAGE(rWhat + ": has an effect", aBefore != aAfter);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(rWhat + ": one step", sal_Int32(2),
+                                     undoManager()->getAllUndoActionTitles().getLength());
+
+        undoManager()->undo();
+        assertSame(rWhat + ": undo", aBefore, saved());
+        CPPUNIT_ASSERT_MESSAGE(rWhat + ": the user's steps",
+                               aTitles == undoManager()->getAllUndoActionTitles());
+        undoManager()->redo();
+        assertSame(rWhat + ": redo", aAfter, saved());
+        undoManager()->undo();
+        assertSame(rWhat + ": second undo", aBefore, saved());
+        undoManager()->undo();
+        assertSame(rWhat + ": undo of the user's step", aStart, saved());
+    }
+
+    void addDataBars()
+    {
+        uno::Reference<beans::XPropertySet> xSheet(sheet(1), uno::UNO_QUERY_THROW);
+        uno::Reference<sheet::XConditionalFormats> xFormats(
+            xSheet->getPropertyValue(u"ConditionalFormats"_ustr), uno::UNO_QUERY_THROW);
+        uno::Reference<sheet::XSheetCellRangeContainer> xRanges(
+            mxComponent.queryThrow<lang::XMultiServiceFactory>()->createInstance(
+                u"com.sun.star.sheet.SheetCellRanges"_ustr),
+            uno::UNO_QUERY_THROW);
+        xRanges->addRangeAddress({ 1, 0, 0, 0, 4 }, false);
+        xFormats->createByRange(xRanges.queryThrow<sheet::XSheetCellRanges>());
+        auto xFormat = xFormats->getConditionalFormats()[0];
+        xFormat->createEntry(sheet::ConditionEntryType::DATABAR, 0);
+        uno::Reference<beans::XPropertySet> xBar(xFormat->getByIndex(0), uno::UNO_QUERY_THROW);
+        xBar->setPropertyValue(u"Color"_ustr, uno::Any(sal_Int32(0x638EC6)));
+        uno::Sequence<uno::Reference<sheet::XDataBarEntry>> aEnds;
+        xBar->getPropertyValue(u"DataBarEntries"_ustr) >>= aEnds;
+        CPPUNIT_ASSERT_EQUAL(sal_Int32(2), aEnds.getLength());
+        aEnds[0]->setType(sheet::DataBarEntryType::DATABAR_AUTO);
+        aEnds[1]->setType(sheet::DataBarEntryType::DATABAR_MAX);
+    }
+};
+
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testShapes)
+{
+    // Given a workbook and a step of the user, when a shape is changed over UNO, then one Undo
+    // brings the workbook back, Redo does the change again, and the step of the user still works.
+    check("first shape", false, [this] {
+        auto xShape = add(u"EllipseShape"_ustr, { 100, 200 });
+        xShape.queryThrow<text::XTextRange>()->setString(u"x"_ustr);
+        xShape->setPropertyValue(u"FillColor"_ustr, uno::Any(sal_Int32(255)));
+    });
+    check("text and place", true, [this] {
+        shape(0).queryThrow<text::XTextRange>()->setString(u"x"_ustr);
+        shape(0).queryThrow<drawing::XShape>()->setPosition({ 100, 200 });
+    });
+    check("anchor", true, [this] {
+        shape(0)->setPropertyValue(u"Anchor"_ustr, uno::Any(sheet(1)->getCellByPosition(1, 1)));
+        shape(0)->setPropertyValue(u"ResizeWithCell"_ustr, uno::Any(true));
+    });
+    check("deleted", true,
+          [this] { page(1)->remove(shape(0).queryThrow<drawing::XShape>()); });
+    check("with cells", true, [this] {
+        shape(0).queryThrow<drawing::XShape>()->setPosition({ 100, 2000 });
+        sheet(1)->getCellByPosition(0, 0)->setFormula(u"x"_ustr);
+        shape(0).queryThrow<drawing::XShape>()->setPosition({ 300, 4000 });
+    });
+}
+
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testComment)
+{
+    // The same for the comment of a cell, whose box is an object of the drawing layer.
+    check("comment", false, [this] {
+        sheet(1).queryThrow<sheet::XSheetAnnotationsSupplier>()->getAnnotations()->insertNew(
+            { 1, 1, 1 }, u"x"_ustr);
+    });
+}
+
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testDataBars)
+{
+    // The same for data bars, which UNO fills in one by one.
+    check("data bars", false, [this] { addDataBars(); });
+    check("data bars again", false, [this] {
+        addDataBars();
+        uno::Reference<beans::XPropertySet> xSheet(sheet(1), uno::UNO_QUERY_THROW);
+        uno::Reference<sheet::XConditionalFormats> xFormats(
+            xSheet->getPropertyValue(u"ConditionalFormats"_ustr), uno::UNO_QUERY_THROW);
+        uno::Reference<beans::XPropertySet> xFormat(xFormats->getConditionalFormats()[0],
+                                                    uno::UNO_QUERY_THROW);
+        xFormats->removeByID(xFormat->getPropertyValue(u"ID"_ustr).get<sal_Int32>());
+        addDataBars();
+    });
+}
+
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testFreeze)
+{
+    // The same for frozen panes, which belong to the view of a sheet.
+    const auto freeze = [this](sal_Int32 nColumns, sal_Int32 nRows) {
+        view()->setActiveSheet(sheet(1));
+        view().queryThrow<sheet::XViewFreezable>()->freezeAtPosition(nColumns, nRows);
+        view()->setActiveSheet(sheet(0));
+    };
+    check("freeze", false, [&freeze] { freeze(1, 2); });
+    check("freeze and unfreeze and freeze", false, [&freeze] {
+        freeze(1, 2);
+        freeze(0, 0);
+        freeze(0, 1);
+    });
+
+    createWorkbook(false);
+    freeze(1, 2);
+    const OString aFrozen = saved();
+    call([&freeze] { freeze(0, 0); });
+    CPPUNIT_ASSERT(aFrozen != saved());
+    undoManager()->undo();
+    assertSame("unfreeze: undo", aFrozen, saved());
+}
+
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testDeletedSheet)
+{
+    // Given formulas that point to another sheet, when that sheet is deleted over UNO and this is
+    // undone, then the formulas point to it again.
+    createWorkbook(false);
+    const std::vector<OUString> aFormulas{ u"=$Data.A2+1"_ustr, u"=SUM($Data.A1:A5)"_ustr };
+    for (size_t i = 0; i < aFormulas.size(); ++i)
+        sheet(0)->getCellByPosition(i, 0)->setFormula(aFormulas[i]);
+    undoManager()->clear();
+    const auto formula = [this](sal_Int32 i) { return sheet(0)->getCellByPosition(i, 0)->getFormula(); };
+
+    call([this] {
+        mxComponent.queryThrow<sheet::XSpreadsheetDocument>()->getSheets()->removeByName(
+            u"Data"_ustr);
+    });
+    CPPUNIT_ASSERT(formula(0) != aFormulas[0]);
+
+    undoManager()->undo();
+    CPPUNIT_ASSERT_EQUAL(aFormulas[0], formula(0));
+    CPPUNIT_ASSERT_EQUAL(aFormulas[1], formula(1));
+    CPPUNIT_ASSERT_EQUAL(10.0, sheet(0)->getCellByPosition(1, 0)->getValue());
+    undoManager()->redo();
+    CPPUNIT_ASSERT(formula(0) != aFormulas[0]);
+}
+
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testNoChange)
+{
+    // Given steps to undo and to redo, when a call writes what is there already, then both lists
+    // are as they were.
+    createWorkbook(true);
+    sheet(1)->getCellByPosition(3, 0)->setValue(42);
+    sheet(1)->getCellByPosition(3, 1)->setValue(43);
+    undoManager()->undo();
+
+    const auto check = [this](const std::string& rWhat, const std::function<void()>& rChange) {
+        call(rChange);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(rWhat, sal_Int32(1),
+                                     undoManager()->getAllUndoActionTitles().getLength());
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(rWhat, sal_Int32(1),
+                                     undoManager()->getAllRedoActionTitles().getLength());
+    };
+    check("nothing", [] {});
+    check("place", [this] {
+        auto xShape = shape(0).queryThrow<drawing::XShape>();
+        xShape->setPosition(xShape->getPosition());
+    });
+    check("panes", [this] { view().queryThrow<sheet::XViewSplitable>()->splitAtPosition(0, 0); });
+}
+}
+
+CPPUNIT_PLUGIN_IMPLEMENT();
+
+/* vim:set shiftwidth=4 softtabstop=4 expandtab cinoptions=b1,g0,N-s cinkeys+=0=break: */
