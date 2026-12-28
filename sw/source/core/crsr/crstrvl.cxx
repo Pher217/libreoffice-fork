@@ -2602,33 +2602,40 @@ const SwRangeRedline* SwCursorShell::SelNextRedline()
         pFnd = GetDoc()->getIDocumentRedlineAccess().SelNextRedline( *m_pCurrentCursor );
     }
 
-    // A change can start with a table and end behind it. IsSelOvr() does not allow that selection, and
-    // would only move back the point, so something else than the change would be selected. Start in
-    // front of the table, like SelPrevRedline(), or in its first cell, if there is no text in front.
-    bool bFromFirstCell = false;
+    // A change can start with a table and end behind it. IsSelOvr() does not allow that selection by
+    // default, and would only move back the point, so something else than the change would be
+    // selected. Allow it, but only for the whole change.
+    SwCursorSelOverFlags eFlags = SwCursorSelOverFlags::CheckNodeSection
+                                  | SwCursorSelOverFlags::Toggle | SwCursorSelOverFlags::ChangePos;
+    std::optional<SwPosition> oOldMark;
     if( pFnd && !m_pCurrentCursor->GetPoint()->GetNode().FindTableNode() )
     {
         SwPosition& rMark = *m_pCurrentCursor->GetMark();
         const SwTableNode* pTableNd = rMark.GetNode().FindTableNode();
         if( pTableNd && pFnd->Start()->GetNode() <= *pTableNd )
         {
-            rMark = *pFnd->Start();
-            if( !rMark.GetNode().IsContentNode() )
+            SwPosition aStart( *pFnd->Start() );
+            SwNodeIndex aFirst( aStart.GetNode() );
+            // not if the first cell starts with a hidden or protected section
+            if( aStart.GetNode().IsContentNode()
+                || ( SwNodes::GoNextSection( &aStart )
+                     && SwNodes::GoNext( &aFirst ) == &aStart.GetNode() ) )
             {
-                SwNode* pPrev = rMark.GetNodes()[ rMark.GetNodeIndex() - 1 ];
-                if( SwContentNode* pCNd = pPrev->GetContentNode() )
-                    rMark.Assign( *pCNd, pCNd->Len() );
-                else
-                    bFromFirstCell = SwNodes::GoNext( &rMark ) != nullptr;
+                oOldMark = rMark;
+                rMark = aStart;
+                eFlags |= SwCursorSelOverFlags::MarkInTable;
             }
         }
     }
 
-    if( pFnd && !m_pCurrentCursor->IsInProtectTable()
-        && ( bFromFirstCell || !m_pCurrentCursor->IsSelOvr() ) )
+    if( pFnd && !m_pCurrentCursor->IsInProtectTable() && !m_pCurrentCursor->IsSelOvr( eFlags ) )
         UpdateCursor( SwCursorShell::SCROLLWIN|SwCursorShell::CHKRANGE|SwCursorShell::READONLY);
     else
+    {
         pFnd = nullptr;
+        if( oOldMark && m_pCurrentCursor->HasMark() )
+            *m_pCurrentCursor->GetMark() = *oOldMark;
+    }
     return pFnd;
 }
 

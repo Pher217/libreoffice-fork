@@ -52,10 +52,11 @@ enum class SwCursorSelOverFlags : sal_uInt16
     CheckNodeSection    = 0x01,
     Toggle              = 0x02,
     EnableRevDirection  = 0x04,
-    ChangePos           = 0x08
+    ChangePos           = 0x08,
+    MarkInTable         = 0x10  ///< allow a mark in a table, and the point outside of tables
 };
 namespace o3tl {
-    template<> struct typed_flags<SwCursorSelOverFlags> : is_typed_flags<SwCursorSelOverFlags, 0x0f> {};
+    template<> struct typed_flags<SwCursorSelOverFlags> : is_typed_flags<SwCursorSelOverFlags, 0x1f> {};
 }
 
 // define for cursor travelling normally in western text cells and chars do

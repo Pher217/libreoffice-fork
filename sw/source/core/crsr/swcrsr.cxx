@@ -489,6 +489,9 @@ bool SwCursor::IsSelOvr(SwCursorSelOverFlags const eFlags)
     // in different tables or only mark in table
     if( pMrkNd )
     {
+        if( !pPtNd && ( SwCursorSelOverFlags::MarkInTable & eFlags ) )
+            return false;
+
         // not allowed, so go back to old position
         RestoreSavePos();
         // Cursor stays at old position
