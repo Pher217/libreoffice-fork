@@ -473,6 +473,37 @@ CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testPageStyleChangesInsideUndoContext)
     CPPUNIT_ASSERT_EQUAL(u""_ustr, getParagraph(1)->getString());
 }
 
+CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testRedoPasteAfterCopyOfOtherText)
+{
+    // GIVEN a document that ends with an empty paragraph, which is copied, pasted at the end, and
+    // the paste is undone:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"First"_ustr);
+    pWrtShell->SplitNode();
+    dispatchCommand(mxComponent, u".uno:SelectAll"_ustr, {});
+    dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+    dispatchCommand(mxComponent, u".uno:GoToEndOfDoc"_ustr, {});
+    dispatchCommand(mxComponent, u".uno:Paste"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(3, getParagraphs());
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(2, getParagraphs());
+
+    // WHEN something else is copied, and the paste is redone:
+    dispatchCommand(mxComponent, u".uno:GoToStartOfDoc"_ustr, {});
+    dispatchCommand(mxComponent, u".uno:WordRightSel"_ustr, {});
+    dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+    // Without the accompanying fix in place, this test would have crashed here: Redo restored the
+    // end of the bookmark of the first copy, which had been deleted by the second one.
+    dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+
+    // THEN the pasted text is there again:
+    CPPUNIT_ASSERT_EQUAL(3, getParagraphs());
+    CPPUNIT_ASSERT_EQUAL(u"First"_ustr, getParagraph(1)->getString());
+    CPPUNIT_ASSERT_EQUAL(u"First"_ustr, getParagraph(2)->getString());
+    CPPUNIT_ASSERT_EQUAL(u""_ustr, getParagraph(3)->getString());
+}
+
 CPPUNIT_PLUGIN_IMPLEMENT();
 
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */

@@ -197,3 +197,5 @@ sw/qa/core/doc/DocumentRedlineManager.cxx
 # Part of the repair and its tests are in the two DocumentRedlineManager.cxx above.
 sw/source/core/crsr/crstrvl.cxx
 sw/source/core/edit/eddel.cxx
+# Writer: Redo of a paste, after the bookmark of the copied text is gone.
+sw/source/core/undo/rolbck.cxx

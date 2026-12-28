@@ -680,6 +680,12 @@ void SwHistoryBookmark::SetInDoc( SwDoc& rDoc, bool )
     {
         pMark = *iter;
     }
+    if (!pMark && (!m_bSavePos || (!m_bSaveOtherPos && m_bHadOtherPos)))
+    {
+        // Only one end was in the deleted range, and the mark is gone. That happens to the marks
+        // that Undo does not know, like the DDE bookmark of a copied selection.
+        return;
+    }
     if(m_bSavePos)
     {
         SwContentNode* const pContentNd = rNds[m_nNode]->GetContentNode();
