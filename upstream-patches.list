@@ -203,3 +203,9 @@ sw/source/core/edit/eddel.cxx
 sw/source/core/edit/edglss.cxx
 # Writer: Redo of a paste, after the bookmark of the copied text is gone.
 sw/source/core/undo/rolbck.cxx
+# Writer: Undo and Redo of a pasted table or section, at the start and at the end of a line.
+# The tests are in undo.cxx above.
+sw/inc/undobj.hxx
+sw/source/core/doc/DocumentContentOperationsManager.cxx
+sw/source/core/docnode/nodes.cxx
+sw/source/core/undo/untblk.cxx

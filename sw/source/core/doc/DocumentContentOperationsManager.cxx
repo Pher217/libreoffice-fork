@@ -5201,11 +5201,18 @@ bool DocumentContentOperationsManager::CopyImplImpl(SwPaM& rPam, SwPosition& rPo
 
     const bool bEndEqualIns = &rDoc == &m_rDoc && rPos == *pEnd;
 
+    // A table or section that is inserted at the end of a non-empty paragraph goes behind it. The
+    // paragraph does not change, so the inserted range starts at the next node.
+    SwTextNode const*const pInsPosTextNd = rPos.GetNode().GetTextNode();
+    bool const bInsertBehind = !pStart->GetNode().IsTextNode() && pInsPosTextNd
+        && pInsPosTextNd->Len() && rPos.GetContentIndex() == pInsPosTextNd->Len();
+    SwPosition const aCopyPos(bInsertBehind ? SwPosition(rPos.GetNode(), SwNodeOffset(+1)) : rPos);
+
     // If Undo is enabled, create the UndoCopy object
     SwUndoCpyDoc* pUndo = nullptr;
     // lcl_DeleteRedlines may delete the start or end node of the cursor when
     // removing the redlines so use cursor that is corrected by PaMCorrAbs
-    std::shared_ptr<SwUnoCursor> const pCopyPam(rDoc.CreateUnoCursor(rPos));
+    std::shared_ptr<SwUnoCursor> const pCopyPam(rDoc.CreateUnoCursor(aCopyPos));
 
     SwTableNumFormatMerge aTNFM( m_rDoc, rDoc );
     std::optional<std::vector<SwFrameFormat*>> pFlys;
@@ -5218,7 +5225,7 @@ bool DocumentContentOperationsManager::CopyImplImpl(SwPaM& rPam, SwPosition& rPo
     }
     else
     {
-        pFlys = sw::GetFlysAnchoredAt(rDoc, rPos.GetNodeIndex(), false);
+        pFlys = sw::GetFlysAnchoredAt(rDoc, aCopyPos.GetNodeIndex(), false);
         pFlysAtInsPos = pFlys ? &*pFlys : nullptr;
     }
 
@@ -5401,7 +5408,7 @@ bool DocumentContentOperationsManager::CopyImplImpl(SwPaM& rPam, SwPosition& rPo
             // We have to set the correct PaM for Undo, if this PaM starts in a textnode,
             // the undo operation will try to merge this node after removing the table.
             // If we didn't split a textnode, the PaM should start at the inserted table node
-            if (pDestTextNd->Len() && rPos.GetContentIndex() == pDestTextNd->Len())
+            if (bInsertBehind)
             {   // Insertion at the last position of a textnode
                 ++aInsPos; // The table will be inserted behind the text node
             }
@@ -5435,7 +5442,12 @@ bool DocumentContentOperationsManager::CopyImplImpl(SwPaM& rPam, SwPosition& rPo
         pDestTextNd = aInsPos.GetNode().GetTextNode();
         if (pEndTextNd)
         {
-            oInsContentIndex.emplace(aInsPos.GetNode().GetContentNode(), rPos.GetContentIndex());
+            if (bInsertBehind && pEnd->GetContentIndex())
+            {   // the text behind the table must not be added to the next paragraph
+                pDestTextNd = nullptr;
+            }
+            oInsContentIndex.emplace(aInsPos.GetNode().GetContentNode(),
+                                     bInsertBehind ? 0 : rPos.GetContentIndex());
             if( !pDestTextNd )
             {
                 pDestTextNd = rDoc.GetNodes().MakeTextNode( aInsPos.GetNode(),
@@ -5494,7 +5506,7 @@ bool DocumentContentOperationsManager::CopyImplImpl(SwPaM& rPam, SwPosition& rPo
                 temp.Move(fnMoveForward, GoInContent);
                 startPos = *temp.GetPoint();
             }
-            assert(startPos.GetNode().IsContentNode());
+            assert(startPos.GetNode().IsContentNode() || bInsertBehind);
             std::pair<SwPaM const&, SwPosition const&> tmp(rPam, startPos);
             if( aInsPos == pEnd->GetNode() )
             {
@@ -5658,7 +5670,7 @@ bool DocumentContentOperationsManager::CopyImplImpl(SwPaM& rPam, SwPosition& rPo
     {
         // append it after styles have been copied when copying nodes
         rDoc.GetIDocumentUndoRedo().AppendUndo( std::unique_ptr<SwUndo>(pUndo) );
-        pUndo->SetInsertRange(*pCopyPam, true, nDeleteTextNodes);
+        pUndo->SetInsertRange(*pCopyPam, true, nDeleteTextNodes, bInsertBehind);
     }
 
     if( pCpyRange )

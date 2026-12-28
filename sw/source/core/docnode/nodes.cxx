@@ -1654,6 +1654,15 @@ void SwNodes::MoveRange( SwPaM & rPam, SwPosition & rPos, SwNodes& rNodes )
         else
         {
             pDestNd = rPos.GetNode().GetTextNode();
+            if (!pSrcNd && !pDestNd && &rNodes != this)
+            {
+                // To or from the Undo nodes, and the range starts with a table or section: still
+                // keep the text at its end, and the attributes of that text node.
+                pDestNd = rNodes.MakeTextNode( rPos.GetNode(), pEndSrcNd->GetTextColl() );
+                --rPos.nNode;
+                rPos.nContent.Assign( pDestNd, 0 );
+                bCopyCollFormat = true;
+            }
         }
 
         if (pDestNd && pEnd->GetContentIndex())

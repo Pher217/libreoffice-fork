@@ -259,6 +259,7 @@ class SwUndoInserts : public SwUndo, public SwUndRng, private SwUndoSaveContent
     /// start of Content in UndoNodes for Redo
     std::optional<SwNodeIndex> m_oUndoNodeIndex;
     sal_uInt16 m_nSetPos;                 // Start in the history list.
+    bool m_bBehindText;                   ///< see SetInsertRange()
 
 protected:
     SwUndoInserts( SwUndoId nUndoId, const SwPaM& );
@@ -270,8 +271,10 @@ public:
     virtual void RepeatImpl( ::sw::RepeatContext & ) override;
 
     // Set destination range after reading.
+    // bBehindText: a table or section was inserted behind a text node that is not part of the range
     void SetInsertRange( const SwPaM&, bool bScanFlys = true,
-                         SwNodeOffset nDeleteTextNodes = SwNodeOffset(1));
+                         SwNodeOffset nDeleteTextNodes = SwNodeOffset(1),
+                         bool bBehindText = false);
 
     static bool IsCreateUndoForNewFly(SwFormatAnchor const& rAnchor,
         SwNodeOffset const nStartNode, SwNodeOffset const nEndNode);
