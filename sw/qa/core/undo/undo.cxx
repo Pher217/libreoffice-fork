@@ -15,6 +15,7 @@
 
 #include <comphelper/sequenceashashmap.hxx>
 #include <editeng/lrspitem.hxx>
+#include <sfx2/linkmgr.hxx>
 
 #include <unotxdoc.hxx>
 #include <docsh.hxx>
@@ -31,6 +32,7 @@
 #include <itabenum.hxx>
 #include <redline.hxx>
 #include <fmtanchr.hxx>
+#include <IDocumentLinksAdministration.hxx>
 #include <IDocumentRedlineAccess.hxx>
 #include <IDocumentUndoRedo.hxx>
 
@@ -714,6 +716,50 @@ CPPUNIT_TEST_FIXTURE(PasteTableTest, testRedoPasteTableKeepsAnchor)
     const SwPosition* pAnchor = rFormats[0]->GetAnchor().GetContentAnchor();
     CPPUNIT_ASSERT_EQUAL(u"Middle"_ustr, pAnchor->GetNode().GetTextNode()->GetText());
     CPPUNIT_ASSERT_EQUAL(sal_Int32(3), pAnchor->GetContentIndex());
+}
+
+CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testRedoAllAfterCopyOfTable)
+{
+    // GIVEN a table between two lines, where the text from the first cell to behind the table is
+    // copied. That sets a bookmark for a DDE link.
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"Before"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->SplitNode();
+    pWrtShell->Insert(u"After"_ustr);
+    pWrtShell->Up(/*bSelect=*/false);
+    dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+    SwInsertTableOptions aOptions(SwInsertTableFlags::NONE, 0);
+    pWrtShell->InsertTable(aOptions, /*nRows=*/2, /*nCols=*/2);
+    for (int i = 0; i < 4; ++i)
+    {
+        if (i)
+            dispatchCommand(mxComponent, u".uno:JumpToNextCell"_ustr, {});
+        pWrtShell->Insert(u"cell"_ustr);
+    }
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    dispatchCommand(mxComponent, u".uno:NextTrackedChange"_ustr, {});
+    CPPUNIT_ASSERT(pWrtShell->GetCursor()->HasMark());
+    dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+    CPPUNIT_ASSERT(
+        !getSwDoc()->getIDocumentLinksAdministration().GetLinkManager().GetServers().empty());
+
+    // WHEN everything is undone, and redone:
+    uno::Reference<document::XUndoManagerSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+    uno::Reference<document::XUndoManager> xUndoManager = xSupplier->getUndoManager();
+    while (xUndoManager->isUndoPossible())
+        dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(u""_ustr, getParagraph(1)->getString());
+    // Without the accompanying fix in place, this test would have failed here, and could have crashed
+    // in Redo: the DDE link was still there, and used the bookmark, which was deleted.
+    CPPUNIT_ASSERT(
+        getSwDoc()->getIDocumentLinksAdministration().GetLinkManager().GetServers().empty());
+    while (xUndoManager->isRedoPossible())
+        dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+
+    // THEN the text is back:
+    CPPUNIT_ASSERT_EQUAL(u"Before"_ustr, getParagraph(1)->getString());
 }
 
 CPPUNIT_PLUGIN_IMPLEMENT();

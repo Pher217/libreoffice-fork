@@ -309,6 +309,7 @@ private:
     bool CallCursorShellFN( FNCursorShell );
 
     const SwRangeRedline* GotoRedline_( SwRedlineTable::size_type nArrPos, bool bSelect );
+    SAL_DLLPRIVATE bool SelectFoundRedline( const SwRangeRedline* pFnd );
 
     void sendLOKCursorUpdates();
 
