@@ -432,7 +432,7 @@ SwFrameFormat *DocumentLayoutManager::CopyLayoutFormat(
 
         rSrcDoc.GetDocumentContentOperationsManager().CopyWithFlyInFly(aRg, aIdx.GetNode(), nullptr, false, true, true);
 
-        sw::CopyRedlinesInHiddenContent(aRg, *pSttNd->GetNodes()[pSttNd->GetIndex() + 1]);
+        SwRangeRedline::CopyRedlinesInHiddenContent(aRg, *pSttNd->GetNodes()[pSttNd->GetIndex() + 1]);
     }
     else
     {

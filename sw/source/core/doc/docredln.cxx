@@ -2069,7 +2069,7 @@ void SwRangeRedline::MoveToSection()
         InvalidateRange(Invalidation::Remove);
 }
 
-void sw::CopyRedlinesInHiddenContent(const SwNodeRange& rSource, SwNode& rDest)
+void SwRangeRedline::CopyRedlinesInHiddenContent(const SwNodeRange& rSource, SwNode& rDest)
 {
     SwNodes& rNodes = rDest.GetNodes();
     IDocumentRedlineAccess& rIDRA = rNodes.GetDoc().getIDocumentRedlineAccess();
@@ -2078,8 +2078,13 @@ void sw::CopyRedlinesInHiddenContent(const SwNodeRange& rSource, SwNode& rDest)
 
     SwRedlineTable& rTable = rIDRA.GetRedlineTable();
     const SwNodeOffset nOffset = rDest.GetIndex() - rSource.aStart.GetIndex();
+    auto setPosition = [nOffset](const SwPosition& rOld, SwPosition& rNew) {
+        rNew.Assign(rOld.GetNodeIndex() + nOffset);
+        if (rNew.GetNode().IsContentNode())
+            rNew.SetContent(rOld.GetContentIndex());
+    };
     std::vector<SwRangeRedline*> aCopies;
-    for (const SwRangeRedline* pRedline : rTable)
+    for (SwRangeRedline* pRedline : rTable)
     {
         if (pRedline->Start()->GetNode() < rSource.aStart.GetNode()
             || rSource.aEnd.GetNode() <= pRedline->End()->GetNode())
@@ -2087,13 +2092,16 @@ void sw::CopyRedlinesInHiddenContent(const SwNodeRange& rSource, SwNode& rDest)
             continue;
         }
         SwRangeRedline* pCopy = new SwRangeRedline(*pRedline);
-        for (bool bOne : { true, false })
+        setPosition(*pRedline->GetPoint(), *pCopy->GetPoint());
+        if (pRedline->HasMark())
+            setPosition(*pRedline->GetMark(), *pCopy->GetMark());
+        // The original is deleted with its position, so the copy must take the hidden content.
+        if (pRedline->m_oContentSect)
         {
-            const SwPosition& rOld = pRedline->GetBound(bOne);
-            SwPosition& rNew = pCopy->GetBound(bOne);
-            rNew.Assign(rOld.GetNodeIndex() + nOffset);
-            if (rNew.GetNode().IsContentNode())
-                rNew.SetContent(rOld.GetContentIndex());
+            pCopy->m_oContentSect.swap(pRedline->m_oContentSect);
+            pCopy->m_pHiddenFormats.swap(pRedline->m_pHiddenFormats);
+            pCopy->m_bDelLastPara = pRedline->m_bDelLastPara;
+            pCopy->m_bIsVisible = pRedline->m_bIsVisible;
         }
         aCopies.push_back(pCopy);
     }

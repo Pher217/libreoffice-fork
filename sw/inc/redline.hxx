@@ -211,6 +211,9 @@ public:
     void RememberHiddenFormat();
     /// For SetRedlineFlags(), before showing everything: is that paragraph still as it was?
     void CheckHiddenFormat();
+    /** For CopyToSection(): the content rSource of a footnote or text frame was copied to rDest and
+        the nodes behind it. Copies the redlines in it, too, because the original is deleted. */
+    static void CopyRedlinesInHiddenContent(const SwNodeRange& rSource, SwNode& rDest);
     void ClearContentIdx();
 
     bool IsVisible() const { return m_bIsVisible; }
@@ -360,10 +363,6 @@ public:
 namespace sw {
 
 std::vector<std::unique_ptr<SwRangeRedline>> GetAllValidRanges(std::unique_ptr<SwRangeRedline> p);
-
-/** For SwRangeRedline::CopyToSection(): the content rSource of a footnote or text frame was copied to
-    rDest and the nodes behind it. Copies the redlines in it, too, because the original is deleted. */
-void CopyRedlinesInHiddenContent(const SwNodeRange& rSource, SwNode& rDest);
 
 } // namespace sw
 

@@ -429,7 +429,7 @@ void SwTextFootnote::CopyFootnote(
         ++aStart;
         rDstNodes.Delete( aStart, nDestLen );
 
-        sw::CopyRedlinesInHiddenContent( aRg, *rDstNodes[rDest.GetStartNode()->GetIndex() + 1] );
+        SwRangeRedline::CopyRedlinesInHiddenContent( aRg, *rDstNodes[rDest.GetStartNode()->GetIndex() + 1] );
     }
 
     // also copy user defined number string

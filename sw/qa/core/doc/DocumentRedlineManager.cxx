@@ -10,7 +10,9 @@
 #include <swmodeltestbase.hxx>
 
 #include <com/sun/star/frame/XModel.hpp>
+#include <com/sun/star/text/TextContentAnchorType.hpp>
 #include <com/sun/star/text/XTextDocument.hpp>
+#include <com/sun/star/text/XTextFrame.hpp>
 #include <com/sun/star/text/XTextSectionsSupplier.hpp>
 #include <com/sun/star/text/XTextTable.hpp>
 #include <com/sun/star/text/XTextTablesSupplier.hpp>
@@ -1556,6 +1558,52 @@ CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testFormatWhileInMargin)
     // both paragraphs.)
     const OUString aCentered(";adjust" + OUString::number(int(SvxAdjust::Center)));
     CPPUNIT_ASSERT(getContent().indexOf(aCentered) != -1);
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testHiddenChangeInFrameInHeader)
+{
+    // GIVEN a header with a line that Alice inserted, and that has a text frame. Bob deleted a word
+    // in the frame:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    uno::Reference<beans::XPropertySet> xPageStyle(
+        getStyles(u"PageStyles"_ustr)->getByName(u"Standard"_ustr), uno::UNO_QUERY);
+    xPageStyle->setPropertyValue(u"HeaderIsOn"_ustr, uno::Any(true));
+    auto xHeader = getProperty<uno::Reference<text::XText>>(xPageStyle, u"HeaderText"_ustr);
+    setAuthor(u"Alice"_ustr);
+    xHeader->setString(u"header"_ustr);
+    stopRecording();
+    uno::Reference<lang::XMultiServiceFactory> xFactory(mxComponent, uno::UNO_QUERY);
+    uno::Reference<text::XTextFrame> xFrame(
+        xFactory->createInstance(u"com.sun.star.text.TextFrame"_ustr), uno::UNO_QUERY);
+    uno::Reference<beans::XPropertySet>(xFrame, uno::UNO_QUERY_THROW)
+        ->setPropertyValue(u"AnchorType"_ustr,
+                           uno::Any(text::TextContentAnchorType_AT_CHARACTER));
+    uno::Reference<text::XTextCursor> xCursor = xHeader->createTextCursor();
+    xCursor->gotoStart(false);
+    xCursor->goRight(3, false);
+    xHeader->insertTextContent(xCursor, xFrame, false);
+    xFrame->getText()->setString(u"one two three"_ustr);
+    setAuthor(u"Bob"_ustr);
+    xCursor = xFrame->getText()->createTextCursor();
+    xCursor->gotoStart(false);
+    xCursor->goRight(4, false);
+    xCursor->goRight(4, true);
+    xCursor->setString(u""_ustr);
+    const OUString aBefore = getContent();
+    CPPUNIT_ASSERT(aBefore.indexOf("one two three") != -1);
+    CPPUNIT_ASSERT(aBefore.indexOf("Bob") != -1);
+
+    // WHEN first the deletions are hidden, then the insertions instead, then nothing:
+    IDocumentRedlineAccess& rIDRA = getSwDoc()->getIDocumentRedlineAccess();
+    const RedlineFlags eOther = rIDRA.GetRedlineFlags() & ~RedlineFlags::ShowMask;
+    rIDRA.SetRedlineFlags(eOther | RedlineFlags::ShowInsert);
+    rIDRA.SetRedlineFlags(eOther | RedlineFlags::ShowDelete);
+    rIDRA.SetRedlineFlags(eOther | RedlineFlags::ShowInsert | RedlineFlags::ShowDelete);
+
+    // THEN the document is as before.
+    // Without the accompanying fix in place, this test would have failed: "two" was lost.
+    CPPUNIT_ASSERT_EQUAL(aBefore, getContent());
 }
 }
 
