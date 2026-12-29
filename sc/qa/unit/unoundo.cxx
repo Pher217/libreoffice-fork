@@ -493,6 +493,38 @@ CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testFormulasOfOtherSheets)
     CPPUNIT_ASSERT_EQUAL(1100.0, sheet(2)->getCellByPosition(3, 0)->getValue());
 }
 
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testRangeOfFormat)
+{
+    // Given a conditional format, when its range is changed over UNO, then the cells know of it
+    // from the start, and not only after Undo and Redo.
+    createWorkbook(false);
+    auto xFormat = addEveryKind();
+    ScDocument& rDoc = *getScDoc();
+    const auto marks = [&rDoc] {
+        std::vector<size_t> aMarks;
+        for (SCROW nRow = 0; nRow < 8; ++nRow)
+            aMarks.push_back(rDoc.GetAttr(0, nRow, 1, ATTR_CONDITIONAL).GetCondFormatData().size());
+        return aMarks;
+    };
+    const std::vector<size_t> aThen = marks();
+    uno::Reference<sheet::XSheetCellRangeContainer> xRanges(
+        mxComponent.queryThrow<lang::XMultiServiceFactory>()->createInstance(
+            u"com.sun.star.sheet.SheetCellRanges"_ustr),
+        uno::UNO_QUERY_THROW);
+    xRanges->addRangeAddress({ 1, 0, 3, 0, 6 }, false);
+
+    call([&] {
+        xFormat.queryThrow<beans::XPropertySet>()->setPropertyValue(
+            u"Range"_ustr, uno::Any(xRanges.queryThrow<sheet::XSheetCellRanges>()));
+    });
+    const std::vector<size_t> aExpected{ 0, 0, 0, 1, 1, 1, 1, 0 };
+    CPPUNIT_ASSERT(aExpected == marks());
+    undoManager()->undo();
+    CPPUNIT_ASSERT(aThen == marks());
+    undoManager()->redo();
+    CPPUNIT_ASSERT(aExpected == marks());
+}
+
 CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testOtherWorkbookInFront)
 {
     // Given two workbooks, when Undo and Redo run over UNO in the one that is not in front, then

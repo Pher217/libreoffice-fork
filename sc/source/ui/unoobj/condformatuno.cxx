@@ -603,7 +603,17 @@ void SAL_CALL ScCondFormatObj::setPropertyValue(
                     aTargetRange.Join(aRange);
                 }
                 recordUnoChange();
+                // Like above, the cells have to know what Undo and Redo will tell them.
+                const bool bRecording = sc::unoundo::isRecording(*mpDocShell);
+                const ScRangeList aOldRange = pFormat->GetRange();
+                ScDocument& rDoc = mpDocShell->GetDocument();
+                if (bRecording && !aOldRange.empty())
+                    rDoc.RemoveCondFormatData(aOldRange, aOldRange[0].aStart.Tab(),
+                                              pFormat->GetKey());
                 pFormat->SetRange(aTargetRange);
+                if (bRecording && !aTargetRange.empty())
+                    rDoc.AddCondFormatData(aTargetRange, aTargetRange[0].aStart.Tab(),
+                                           pFormat->GetKey());
             }
         }
         break;
