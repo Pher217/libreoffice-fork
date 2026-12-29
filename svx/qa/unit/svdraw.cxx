@@ -31,6 +31,7 @@
 #include <svx/svdtrans.hxx>
 #include <svx/svdorect.hxx>
 #include <svx/unopage.hxx>
+#include <svx/unoundo.hxx>
 #include <svx/svdview.hxx>
 #include <svx/xlineit0.hxx>
 #include <svx/xlnstwit.hxx>
@@ -38,6 +39,7 @@
 #include <comphelper/propertyvalue.hxx>
 #include <sfx2/viewsh.hxx>
 #include <svl/itempool.hxx>
+#include <svl/undo.hxx>
 #include <svx/svdomedia.hxx>
 #include <vcl/filter/PDFiumLibrary.hxx>
 #include <comphelper/sequenceashashmap.hxx>
@@ -941,6 +943,44 @@ CPPUNIT_TEST_FIXTURE(SvdrawTest, testVisualSignResize)
     CPPUNIT_ASSERT_LESS(static_cast<sal_Int32>(10000), xShape->getSize().Width);
     CPPUNIT_ASSERT_LESS(static_cast<sal_Int32>(10000), xShape->getSize().Height);
 #endif
+}
+
+CPPUNIT_TEST_FIXTURE(SvdrawTest, testUnoUndoThrows)
+{
+    // Given an object whose application fails to restore what it keeps, when the undo action for
+    // changes over UNO runs, then the page or sheet still hears of the object afterwards.
+    struct Extra final : public svx::UnoUndoExtra
+    {
+        void restore(SdrObject&) const override { throw uno::RuntimeException(); }
+        bool isEqual(const svx::UnoUndoExtra&) const override { return true; }
+    };
+    struct Model final : public SdrModel
+    {
+        Model()
+            : SdrModel(nullptr, nullptr, true)
+        {
+        }
+        std::unique_ptr<svx::UnoUndoExtra> CreateUnoUndoExtra(SdrObject&) const override
+        {
+            return std::make_unique<Extra>();
+        }
+    };
+    struct UserCall final : public SdrObjUserCall
+    {
+    } aUserCall;
+
+    Model aModel;
+    rtl::Reference<SdrPage> pPage(new SdrPage(aModel, false));
+    aModel.InsertPage(pPage.get(), 0);
+    rtl::Reference<SdrRectObj> pObject
+        = new SdrRectObj(aModel, tools::Rectangle(Point(), Size(100, 100)));
+    pPage->NbcInsertObject(pObject.get());
+    pObject->SetUserCall(&aUserCall);
+
+    svx::SdrUndoUnoObject aUndo(*pObject);
+    CPPUNIT_ASSERT_THROW(aUndo.Undo(), uno::RuntimeException);
+    CPPUNIT_ASSERT_EQUAL(static_cast<SdrObjUserCall*>(&aUserCall), pObject->GetUserCall());
+    pObject->SetUserCall(nullptr);
 }
 }
 

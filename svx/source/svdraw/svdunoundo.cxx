@@ -16,6 +16,7 @@
 #include <com/sun/star/drawing/XShape.hpp>
 #include <com/sun/star/table/XTable.hpp>
 #include <com/sun/star/uno/Any.hxx>
+#include <comphelper/scopeguard.hxx>
 #include <comphelper/servicehelper.hxx>
 #include <editeng/outlobj.hxx>
 #include <o3tl/safeint.hxx>
@@ -461,8 +462,10 @@ bool SdrUndoUnoObject::isSame(const State& rOne, const State& rOther)
 
 void SdrUndoUnoObject::setState(SdrObject& rObject, const State& rState)
 {
-    // The page or sheet must not follow the steps on the way.
+    // The page or sheet must not follow the steps on the way, but has to be told again afterwards,
+    // also when something fails.
     rObject.SetUserCall(nullptr);
+    comphelper::ScopeGuard aUserCall([&] { rObject.SetUserCall(rState.mpUserCall); });
 
     for (const auto & [ rChild, rChildState ] : rState.maChildren)
         setState(*rChild, *rChildState);
@@ -530,22 +533,29 @@ void SdrUndoUnoObject::setState(SdrObject& rObject, const State& rState)
     if (aGrabBag != rState.maGrabBag)
         rObject.SetGrabBagItem(rState.maGrabBag);
 
-    if (pTable)
     {
-        pTable->uno_lock();
-        pTable->SetSkipChangeLayout(true);
-        setSizes(pTable->getTable()->getColumns(), rState.maColumns);
-        setSizes(pTable->getTable()->getRows(), rState.maRows);
+        if (pTable)
+        {
+            pTable->uno_lock();
+            pTable->SetSkipChangeLayout(true);
+        }
+        comphelper::ScopeGuard aLayout([pTable] {
+            if (pTable)
+            {
+                pTable->uno_unlock();
+                pTable->SetSkipChangeLayout(false);
+            }
+        });
+        if (pTable)
+        {
+            setSizes(pTable->getTable()->getColumns(), rState.maColumns);
+            setSizes(pTable->getTable()->getRows(), rState.maRows);
+        }
+        rObject.SetGeoData(*rState.mpGeo);
+        if (rState.moItems)
+            setItemsDirect(rObject, *rState.moItems);
     }
-    rObject.SetGeoData(*rState.mpGeo);
-    if (rState.moItems)
-        setItemsDirect(rObject, *rState.moItems);
-    if (pTable)
-    {
-        pTable->uno_unlock();
-        pTable->SetSkipChangeLayout(false);
-    }
-    else if (dynamic_cast<SdrRectObj*>(&rObject) || dynamic_cast<SdrObjCustomShape*>(&rObject))
+    if (dynamic_cast<SdrRectObj*>(&rObject) || dynamic_cast<SdrObjCustomShape*>(&rObject))
     {
         // It has followed its text, but the size is known.
         if (rObject.GetLogicRect() != rState.maLogicRect)
@@ -553,6 +563,7 @@ void SdrUndoUnoObject::setState(SdrObject& rObject, const State& rState)
     }
     if (rState.mpExtra)
         rState.mpExtra->restore(rObject);
+    aUserCall.dismiss();
     rObject.SetUserCall(rState.mpUserCall);
     rObject.ActionChanged();
     rObject.BroadcastObjectChange();

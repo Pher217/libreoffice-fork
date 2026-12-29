@@ -260,6 +260,7 @@ sd/source/ui/unoidl/unomodel.cxx
 sd/source/ui/unoidl/unoobj.cxx
 sd/source/ui/unoidl/unopage.cxx
 svx/Library_svxcore.mk
+svx/qa/unit/svdraw.cxx
 svx/source/inc/cell.hxx
 svx/source/inc/tablemodel.hxx
 svx/source/table/cell.cxx
