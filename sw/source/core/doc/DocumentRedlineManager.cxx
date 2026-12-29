@@ -41,6 +41,7 @@
 #include <strings.hrc>
 #include <swmodule.hxx>
 #include <osl/diagnose.h>
+#include <algorithm>
 #include <editeng/prntitem.hxx>
 #include <comphelper/lok.hxx>
 #include <svl/itemiter.hxx>
@@ -1358,15 +1359,25 @@ void DocumentRedlineManager::SetRedlineFlags( RedlineFlags eMode, SfxRedlineReco
             }
         }
 
+        for (SwRangeRedline* pRedline : maRedlineTable)
+            pRedline->CheckHiddenFormat();
+
         for (sal_uInt16 nLoop = 1; nLoop <= 2; ++nLoop)
             for (size_t i = 0; i < maRedlineTable.size(); )
             {
                 SwRangeRedline *const pRedline = maRedlineTable[i];
                 (pRedline->*pFnc)(nLoop, i, false);
-                // a previous redline may have been deleted
-                if (i < maRedlineTable.size() && maRedlineTable[i] == pRedline)
-                    ++i;
+                // Previous redlines may have been deleted or added: those in the footnotes and text
+                // frames of this one. Do not skip any behind it.
+                auto it = maRedlineTable.begin() + std::min(i, maRedlineTable.size());
+                if (it == maRedlineTable.end() || *it != pRedline)
+                    it = std::find(maRedlineTable.begin(), maRedlineTable.end(), pRedline);
+                if (it != maRedlineTable.end())
+                    i = it - maRedlineTable.begin() + 1;
             }
+
+        for (SwRangeRedline* pRedline : maRedlineTable)
+            pRedline->RememberHiddenFormat();
 
         //SwRangeRedline::MoveFromSection routinely changes
         //the keys that mpRedlineTable is sorted by

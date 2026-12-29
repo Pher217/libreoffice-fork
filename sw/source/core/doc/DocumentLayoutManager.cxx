@@ -37,6 +37,7 @@
 #include <unoframe.hxx>
 #include <textboxhelper.hxx>
 #include <ndindex.hxx>
+#include <redline.hxx>
 #include <pam.hxx>
 #include <frameformats.hxx>
 #include <com/sun/star/embed/EmbedStates.hpp>
@@ -430,6 +431,8 @@ SwFrameFormat *DocumentLayoutManager::CopyLayoutFormat(
         const ::sw::DrawUndoGuard drawUndoGuard(m_rDoc.GetIDocumentUndoRedo());
 
         rSrcDoc.GetDocumentContentOperationsManager().CopyWithFlyInFly(aRg, aIdx.GetNode(), nullptr, false, true, true);
+
+        SwRangeRedline::CopyRedlinesInHiddenContent(aRg, *pSttNd->GetNodes()[pSttNd->GetIndex() + 1]);
     }
     else
     {

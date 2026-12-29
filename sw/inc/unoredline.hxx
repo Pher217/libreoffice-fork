@@ -70,6 +70,10 @@ class SwXRedline final
     , public SvtListener
 {
     SwRangeRedline*  m_pRedline;
+    sal_uInt32 m_nRedlineId; ///< another change can get the same address after this one is gone
+
+    /// @throws css::uno::RuntimeException if the document or the tracked change is gone
+    SwRangeRedline& GetRedlineOrThrow();
 public:
     SwXRedline(SwRangeRedline& rRedline);
     virtual ~SwXRedline() override;
@@ -77,7 +81,7 @@ public:
 
     virtual     css::uno::Any SAL_CALL queryInterface( const css::uno::Type& aType ) override;
     virtual void SAL_CALL acquire(  ) noexcept override {OWeakObject::acquire();}
-    virtual void SAL_CALL release(  ) noexcept override {OWeakObject::release();}
+    virtual void SAL_CALL release(  ) noexcept override;
 
     virtual css::uno::Sequence< css::uno::Type > SAL_CALL getTypes(  ) override;
     virtual css::uno::Sequence< sal_Int8 > SAL_CALL getImplementationId(  ) override;

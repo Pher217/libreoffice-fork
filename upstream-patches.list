@@ -225,6 +225,26 @@ sw/qa/extras/ww8export/ww8export4.cxx
 sw/source/filter/ww8/wrtw8sty.cxx
 sw/source/filter/ww8/wrtww8.hxx
 sw/source/filter/ww8/ww8atr.cxx
+# Writer: saving a document with tracked deletions changed the open document. Also in docredln.cxx
+# and in both DocumentRedlineManager.cxx above.
+sw/inc/redline.hxx
+sw/source/core/doc/DocumentLayoutManager.cxx
+sw/source/core/txtnode/atrftn.cxx
+# Writer: UNO objects that a remote client releases left the list of listeners without the
+# SolarMutex. The tests are in unocore.cxx above.
+sw/inc/unoredline.hxx
+sw/source/core/access/acctable.cxx
+sw/source/core/unocore/unoframe.cxx
+sw/source/core/unocore/unoredline.cxx
+sw/source/core/unocore/unoredlines.cxx
+sw/source/core/unocore/unostyle.cxx
+# Writer: bookmarks behind a section with a table that is pasted into a footnote. Also in nodes.cxx
+# above; the test is in undo.cxx.
+sw/inc/ndarr.hxx
+sw/inc/node.hxx
+sw/source/core/docnode/ndsect.cxx
+# Writer: paste a section behind the first line. The test is in undo.cxx above.
+sw/source/core/frmedt/fecopy.cxx
 
 ## --- Undo for changes over UNO (agent#909) ----------------------------------------
 # The document property RecordUnoUndo (sd, sc) sets a recorder at the drawing model.

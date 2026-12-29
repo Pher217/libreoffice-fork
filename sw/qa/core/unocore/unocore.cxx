@@ -9,6 +9,10 @@
 
 #include <swmodeltestbase.hxx>
 
+#include <future>
+
+#include <com/sun/star/document/XRedlinesSupplier.hpp>
+#include <com/sun/star/lang/DisposedException.hpp>
 #include <com/sun/star/text/BibliographyDataType.hpp>
 #include <com/sun/star/text/XTextAppend.hpp>
 #include <com/sun/star/text/XTextFrame.hpp>
@@ -21,6 +25,7 @@
 #include <comphelper/propertyvalue.hxx>
 #include <comphelper/sequenceashashmap.hxx>
 #include <vcl/errinf.hxx>
+#include <vcl/svapp.hxx>
 #include <editeng/wghtitem.hxx>
 
 #include <wrtsh.hxx>
@@ -1141,6 +1146,129 @@ CPPUNIT_TEST_FIXTURE(SwCoreUnocoreTest, testTrackedSectionAtDocEnd)
     CPPUNIT_ASSERT_EQUAL(static_cast<SwRedlineTable::size_type>(1), rTable.size());
     CPPUNIT_ASSERT_EQUAL(RedlineType::Insert, rTable[0]->GetType());
     CPPUNIT_ASSERT_EQUAL(u"text"_ustr, getParagraph(1)->getString());
+}
+
+/// A remote client releases an object on another thread, which does not hold the SolarMutex.
+class ReleaseOnThreadTest : public SwCoreUnocoreTest
+{
+protected:
+    /// The other thread releases the last reference while this one holds the SolarMutex and calls
+    /// rMeanwhile. Returns if the object waited for the SolarMutex before it was gone.
+    template <typename T, typename F>
+    static bool releaseWaitsForSolarMutex(uno::Reference<T>& rxObject, const F& rMeanwhile)
+    {
+        SolarMutexGuard aGuard;
+        T* pObject = rxObject.get();
+        pObject->acquire();
+        rxObject.clear();
+        std::future<void> aRelease
+            = std::async(std::launch::async, [pObject] { pObject->release(); });
+        const bool bWaits
+            = aRelease.wait_for(std::chrono::milliseconds(500)) == std::future_status::timeout;
+        rMeanwhile();
+        SolarMutexReleaser aReleaser;
+        aRelease.wait();
+        return bWaits;
+    }
+
+    uno::Reference<container::XIndexAccess> createRedlines()
+    {
+        createSwDoc();
+        dispatchCommand(mxComponent, u".uno:TrackChanges"_ustr, {});
+        getSwDocShell()->GetWrtShell()->Insert(u"text"_ustr);
+        uno::Reference<document::XRedlinesSupplier> xSupplier(mxComponent, uno::UNO_QUERY);
+        uno::Reference<container::XIndexAccess> xRedlines(xSupplier->getRedlines(),
+                                                          uno::UNO_QUERY);
+        CPPUNIT_ASSERT_EQUAL(sal_Int32(1), xRedlines->getCount());
+        return xRedlines;
+    }
+};
+
+CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testRedline)
+{
+    // GIVEN the only reference to the UNO object of a tracked change:
+    uno::Reference<container::XIndexAccess> xRedlines = createRedlines();
+    uno::Reference<beans::XPropertySet> xOld(xRedlines->getByIndex(0), uno::UNO_QUERY);
+
+    // WHEN another thread releases it, and the change is asked for at the same time:
+    uno::Reference<beans::XPropertySet> xNew;
+    const bool bWaits = releaseWaitsForSolarMutex(
+        xOld, [&] { xNew.set(xRedlines->getByIndex(0), uno::UNO_QUERY); });
+
+    // THEN the old object leaves the list of listeners under the SolarMutex, and the new reference
+    // can be used.
+    // Without the accompanying fix in place, this test would have failed: the list was changed by
+    // that thread while this one could read it, which crashed.
+    CPPUNIT_ASSERT(bWaits);
+    CPPUNIT_ASSERT_EQUAL(u"Insert"_ustr, getProperty<OUString>(xNew, u"RedlineType"_ustr));
+}
+
+CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testRedlineGone)
+{
+    // GIVEN the UNO object of a tracked change:
+    uno::Reference<container::XIndexAccess> xRedlines = createRedlines();
+    uno::Reference<beans::XPropertySet> xRedline(xRedlines->getByIndex(0), uno::UNO_QUERY);
+    CPPUNIT_ASSERT_EQUAL(u"Insert"_ustr, getProperty<OUString>(xRedline, u"RedlineType"_ustr));
+
+    // WHEN the change is accepted, and the object is read after that:
+    dispatchCommand(mxComponent, u".uno:AcceptAllTrackedChanges"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), xRedlines->getCount());
+
+    // THEN the client is told that it is gone.
+    // Without the accompanying fix in place, this test would have failed: it read the deleted
+    // change, which can crash.
+    CPPUNIT_ASSERT_THROW(xRedline->getPropertyValue(u"RedlineType"_ustr), lang::DisposedException);
+}
+
+CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testRedlineGoneAndOtherAtSameAddress)
+{
+    uno::Reference<container::XIndexAccess> xRedlines = createRedlines();
+    for (int i = 0; i < 50; ++i)
+    {
+        // GIVEN the UNO object of a tracked change that is accepted after that:
+        uno::Reference<beans::XPropertySet> xOld(xRedlines->getByIndex(0), uno::UNO_QUERY);
+        dispatchCommand(mxComponent, u".uno:AcceptAllTrackedChanges"_ustr, {});
+
+        // WHEN there is a new change, which can get the address of the old one:
+        getSwDocShell()->GetWrtShell()->Insert(u"text"_ustr);
+        uno::Reference<beans::XPropertySet> xNew(xRedlines->getByIndex(0), uno::UNO_QUERY);
+
+        // THEN the old object is not suddenly the new change.
+        // Without the accompanying fix in place, this test would have failed.
+        CPPUNIT_ASSERT(xOld != xNew);
+        CPPUNIT_ASSERT_THROW(xOld->getPropertyValue(u"RedlineType"_ustr), lang::DisposedException);
+        CPPUNIT_ASSERT_EQUAL(u"Insert"_ustr, getProperty<OUString>(xNew, u"RedlineType"_ustr));
+    }
+}
+
+CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testRedlineEnumeration)
+{
+    // GIVEN the only reference to an enumeration of the tracked changes:
+    uno::Reference<container::XEnumerationAccess> xRedlines(createRedlines(), uno::UNO_QUERY);
+    uno::Reference<container::XEnumeration> xEnumeration = xRedlines->createEnumeration();
+    CPPUNIT_ASSERT(xEnumeration->hasMoreElements());
+
+    // WHEN another thread releases it:
+    const bool bWaits = releaseWaitsForSolarMutex(xEnumeration, [] {});
+
+    // THEN it leaves the list of listeners under the SolarMutex.
+    // Without the accompanying fix in place, this test would have failed.
+    CPPUNIT_ASSERT(bWaits);
+}
+
+CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testAutoStyles)
+{
+    // GIVEN the only reference to an enumeration of the automatic styles:
+    createSwDoc();
+    uno::Reference<container::XEnumeration> xEnumeration
+        = getAutoStyles(u"CharacterStyles"_ustr)->createEnumeration();
+
+    // WHEN another thread releases it:
+    const bool bWaits = releaseWaitsForSolarMutex(xEnumeration, [] {});
+
+    // THEN it leaves the list of listeners under the SolarMutex.
+    // Without the accompanying fix in place, this test would have failed.
+    CPPUNIT_ASSERT(bWaits);
 }
 
 CPPUNIT_PLUGIN_IMPLEMENT();

@@ -10,15 +10,20 @@
 #include <swmodeltestbase.hxx>
 
 #include <com/sun/star/frame/XModel.hpp>
+#include <com/sun/star/text/TextContentAnchorType.hpp>
 #include <com/sun/star/text/XTextDocument.hpp>
+#include <com/sun/star/text/XTextFrame.hpp>
 #include <com/sun/star/text/XTextSectionsSupplier.hpp>
 #include <com/sun/star/text/XTextTable.hpp>
 #include <com/sun/star/text/XTextTablesSupplier.hpp>
 #include <com/sun/star/text/XTextViewCursorSupplier.hpp>
 
+#include <editeng/adjustitem.hxx>
+#include <editeng/formatbreakitem.hxx>
 #include <editeng/wghtitem.hxx>
 #include <comphelper/scopeguard.hxx>
 #include <comphelper/propertyvalue.hxx>
+#include <svl/itemiter.hxx>
 
 #include <IDocumentContentOperations.hxx>
 #include <IDocumentRedlineAccess.hxx>
@@ -27,6 +32,9 @@
 #include <redline.hxx>
 #include <view.hxx>
 #include <wrtsh.hxx>
+#include <viewopt.hxx>
+#include <paratr.hxx>
+#include <hintids.hxx>
 #include <swmodule.hxx>
 #include <strings.hrc>
 #include <fchrfmt.hxx>
@@ -1141,6 +1149,461 @@ CPPUNIT_TEST_FIXTURE(TrackedTableTest, testDeleteFromFirstCellToBehindTable)
     // Without the accompanying fix in place, this test would have crashed here.
     dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
     CPPUNIT_ASSERT_EQUAL(sal_Int32(1), m_xTables->getCount());
+}
+
+/// Saving hides the tracked deletions for a moment, and must not change the document.
+class SaveTrackedDeleteTest : public Test
+{
+public:
+    void tearDown() override
+    {
+        SwModule::get()->SetRedlineAuthor(SwResId(STR_REDLINE_UNKNOWN_AUTHOR));
+        Test::tearDown();
+    }
+
+protected:
+    SwWrtShell* m_pWrtShell = nullptr;
+
+    /// Records what follows as a change of rAuthor.
+    void setAuthor(const OUString& rAuthor)
+    {
+        IDocumentRedlineAccess& rIDRA = getSwDoc()->getIDocumentRedlineAccess();
+        rIDRA.SetRedlineFlags(rIDRA.GetRedlineFlags() | RedlineFlags::On);
+        SwModule::get()->SetRedlineAuthor(rAuthor);
+    }
+
+    void stopRecording()
+    {
+        IDocumentRedlineAccess& rIDRA = getSwDoc()->getIDocumentRedlineAccess();
+        rIDRA.SetRedlineFlags(rIDRA.GetRedlineFlags() & ~RedlineFlags::On);
+    }
+
+    /// The style and the direct formatting of a paragraph.
+    static OUString getFormat(const SwTextNode& rNode, std::vector<OUString>& rLists)
+    {
+        OUStringBuffer aRet(rNode.GetTextColl()->GetName().toString());
+        std::set<sal_uInt16> aWhichIds;
+        if (rNode.HasSwAttrSet())
+        {
+            SfxItemIter aIter(*rNode.GetpSwAttrSet());
+            for (const SfxPoolItem* pItem = aIter.GetCurItem(); pItem; pItem = aIter.NextItem())
+                aWhichIds.insert(pItem->Which());
+        }
+        // these are not visible to the user
+        for (sal_uInt16 nWhich : std::initializer_list<sal_uInt16>{
+                 RES_CHRATR_RSID, RES_PARATR_RSID, RES_PARATR_LIST_AUTOFMT, RES_FRMATR_STYLE_NAME,
+                 RES_FRMATR_CONDITIONAL_STYLE_NAME })
+            aWhichIds.erase(nWhich);
+        for (sal_uInt16 nWhich : aWhichIds)
+            aRet.append("," + OUString::number(nWhich));
+        const SwAttrSet& rSet = rNode.GetSwAttrSet();
+        aRet.append(";adjust" + OUString::number(int(rSet.GetAdjust().GetAdjust())) + ";break"
+                    + OUString::number(int(rSet.Get(RES_BREAK).GetBreak())) + ";outline"
+                    + OUString::number(rNode.GetAttrOutlineLevel()));
+        if (rNode.IsInList())
+        {
+            auto it = std::find(rLists.begin(), rLists.end(), rNode.GetListId());
+            if (it == rLists.end())
+                it = rLists.insert(it, rNode.GetListId());
+            aRet.append(";list" + OUString::number(it - rLists.begin()) + "/"
+                        + OUString::number(rNode.GetActualListLevel()));
+        }
+        return aRet.makeStringAndClear();
+    }
+
+    /// The text with footnotes, frames, tables and paragraph formats, and all tracked changes.
+    OUString getContent()
+    {
+        const SwNodes& rNodes = getSwDoc()->GetNodes();
+        const SwNodeOffset nBody = rNodes.GetEndOfContent().StartOfSectionIndex();
+        OUStringBuffer aRet;
+        std::vector<OUString> aLists;
+        for (SwNodeOffset n(0); n < rNodes.GetEndOfContent().GetIndex(); ++n)
+        {
+            if (const SwTextNode* pTextNode = rNodes[n]->GetTextNode())
+                aRet.append(pTextNode->GetText() + "(" + getFormat(*pTextNode, aLists) + ")");
+            else if (rNodes[n]->IsTableNode() || rNodes[n]->IsSectionNode())
+                aRet.append("[");
+        }
+        for (const SwRangeRedline* pRedline :
+             getSwDoc()->getIDocumentRedlineAccess().GetRedlineTable())
+        {
+            aRet.append(" " + pRedline->GetAuthorString());
+            for (const SwPosition* pPos : { pRedline->Start(), pRedline->End() })
+                aRet.append(":" + OUString::number(sal_Int32(pPos->GetNodeIndex() - nBody)) + "/"
+                            + OUString::number(pPos->GetContentIndex()));
+        }
+        return aRet.makeStringAndClear();
+    }
+
+    /// Deletes the selection as Bob.
+    void deleteTracked()
+    {
+        setAuthor(u"Bob"_ustr);
+        dispatchCommand(mxComponent, u".uno:Delete"_ustr, {});
+        CPPUNIT_ASSERT(getContent().indexOf("Bob") != -1);
+    }
+
+    /// Saves in all formats, and compares.
+    void checkSave()
+    {
+        const OUString aBefore = getContent();
+        for (TestFilter eFilter : { TestFilter::DOCX, TestFilter::DOC, TestFilter::RTF,
+                                    TestFilter::PDF_WRITER, TestFilter::ODT, TestFilter::ODT })
+        {
+            save(eFilter);
+            CPPUNIT_ASSERT_EQUAL(aBefore, getContent());
+        }
+    }
+
+    /// Deletes the selection as Bob, saves, and compares. Then the same with what is in the file.
+    void deleteAndSave()
+    {
+        const OUString aInserted = getContent();
+        deleteTracked();
+        const OUString aDeleted = getContent();
+        checkSave();
+        dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+        CPPUNIT_ASSERT_EQUAL(aInserted, getContent());
+        dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+        CPPUNIT_ASSERT_EQUAL(aDeleted, getContent());
+        saveAndReload(TestFilter::ODT);
+        CPPUNIT_ASSERT_EQUAL(aDeleted, getContent());
+    }
+
+    /// Selects from the position in the first paragraph to the one in the second.
+    void selectText(sal_Int32 nFirst, sal_Int32 nSecond)
+    {
+        const SwNodes& rNodes = getSwDoc()->GetNodes();
+        const SwNodeOffset nBody = rNodes.GetEndOfContent().StartOfSectionIndex();
+        SwPaM* pCursor = m_pWrtShell->GetCursor();
+        pCursor->DeleteMark();
+        pCursor->SetMark();
+        pCursor->GetMark()->Assign(nBody + 1);
+        pCursor->GetMark()->SetContent(nFirst);
+        pCursor->GetPoint()->Assign(nBody + 2);
+        pCursor->GetPoint()->SetContent(nSecond);
+    }
+
+    /// Two paragraphs, and the cursor is in the second.
+    void createTwoParagraphs(const OUString& rFirst, const OUString& rSecond)
+    {
+        createSwDoc();
+        m_pWrtShell = getSwDocShell()->GetWrtShell();
+        m_pWrtShell->Insert(rFirst);
+        m_pWrtShell->SplitNode();
+        m_pWrtShell->Insert(rSecond);
+    }
+
+    /// A line, and behind it a table of Alice with rBehind in the paragraph behind the table.
+    void createTrackedTable(const OUString& rBehind)
+    {
+        createSwDoc();
+        m_pWrtShell = getSwDocShell()->GetWrtShell();
+        m_pWrtShell->Insert(u"Before"_ustr);
+        m_pWrtShell->SplitNode();
+        setAuthor(u"Alice"_ustr);
+        m_pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0),
+                                 /*nRows=*/1, /*nCols=*/1);
+        m_pWrtShell->SttEndDoc(/*bStt=*/false);
+        m_pWrtShell->Insert(rBehind);
+    }
+};
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testAllWithTrackedTable)
+{
+    // GIVEN a tracked table with text of the same author behind it:
+    createTrackedTable(u"After"_ustr);
+
+    // WHEN another author deletes the whole text, and the document is saved, THEN it does not
+    // change, and the file has everything.
+    // Without the accompanying fix in place, this test would have failed: "After" was gone from the
+    // open document.
+    m_pWrtShell->SelAll();
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testAllWithTrackedTableAtEnd)
+{
+    // GIVEN a tracked table with an empty paragraph behind it:
+    createTrackedTable(u""_ustr);
+
+    // WHEN another author deletes the whole text, and the document is saved, THEN it does not
+    // change.
+    // Without the accompanying fix in place, this test would have failed: the empty paragraph was
+    // gone from the open document.
+    m_pWrtShell->SelAll();
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testFromParagraphEndToTrackedTable)
+{
+    // GIVEN a tracked table, and a selection from the end of the line in front of it:
+    createTrackedTable(u"After"_ustr);
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->EndPara();
+    dispatchCommand(mxComponent, u".uno:EndOfDocumentSel"_ustr, {});
+
+    // WHEN another author deletes that, and the document is saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: "Before" was gone from
+    // the open document and from the file, although it was not deleted.
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testParagraphInFrontOfHeading)
+{
+    // GIVEN a line in front of a heading, and a selection from its start to that of the heading:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    m_pWrtShell->Insert(u"text"_ustr);
+    m_pWrtShell->SplitNode();
+    m_pWrtShell->Insert(u"title"_ustr);
+    m_pWrtShell->SetTextFormatColl(
+        m_pWrtShell->GetTextCollFromPool(SwPoolFormatId::COLL_HEADLINE1));
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->Down(/*bSelect=*/true);
+
+    // WHEN that is deleted, and the document is saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: the line had become a
+    // heading.
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testChangeInFootnote)
+{
+    // GIVEN a line with a footnote, where Alice inserted the text of the footnote:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    m_pWrtShell->Insert(u"text"_ustr);
+    m_pWrtShell->InsertFootnote(OUString());
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u"note"_ustr);
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    CPPUNIT_ASSERT(getContent().indexOf("Alice") != -1);
+
+    // WHEN another author deletes the line, and the document is saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: the text of the footnote
+    // was not a tracked change anymore.
+    m_pWrtShell->SelAll();
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testLineAndParagraphEndOfOtherAuthors)
+{
+    // GIVEN a line of Alice, whose paragraph end was inserted by Carol, and a table of Alice:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u"line"_ustr);
+    setAuthor(u"Carol"_ustr);
+    m_pWrtShell->SplitNode();
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/1,
+                             /*nCols=*/1);
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    m_pWrtShell->Insert(u"After"_ustr);
+
+    // WHEN another author deletes the whole text, and the document is saved, THEN it does not
+    // change.
+    // Without the accompanying fix in place, this test would have failed: "line" was put into the
+    // paragraph behind the table.
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->SelAll();
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testLinesInFrontOfOwnTable)
+{
+    // GIVEN a line, a line of Alice, a table of Bob, and a line that is not tracked:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    m_pWrtShell->Insert(u"first"_ustr);
+    m_pWrtShell->SplitNode();
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u"second"_ustr);
+    m_pWrtShell->SplitNode();
+    setAuthor(u"Bob"_ustr);
+    m_pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/1,
+                             /*nCols=*/1);
+    IDocumentRedlineAccess& rIDRA = getSwDoc()->getIDocumentRedlineAccess();
+    rIDRA.SetRedlineFlags(rIDRA.GetRedlineFlags() & ~RedlineFlags::On);
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    m_pWrtShell->Insert(u"behind"_ustr);
+
+    // WHEN Bob deletes the whole text, which really removes his own table, and the document is
+    // saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: the two lines were
+    // swapped, also in the file.
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->SelAll();
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testChangesInFootnotesAndTrackedTable)
+{
+    // GIVEN a tracked table, and a line with footnotes in front of it, where Alice inserted the
+    // text of the footnotes:
+    createTrackedTable(u"After"_ustr);
+    for (int i = 0; i < 3; ++i)
+    {
+        m_pWrtShell->SttEndDoc(/*bStt=*/true);
+        IDocumentRedlineAccess& rIDRA = getSwDoc()->getIDocumentRedlineAccess();
+        rIDRA.SetRedlineFlags(rIDRA.GetRedlineFlags() & ~RedlineFlags::On);
+        m_pWrtShell->InsertFootnote(OUString());
+        setAuthor(u"Alice"_ustr);
+        m_pWrtShell->Insert(u"note"_ustr);
+    }
+
+    // WHEN another author deletes the whole text, and the document is saved, THEN it does not
+    // change.
+    // Without the accompanying fix in place, this test would have failed: the table and the text
+    // behind it were there twice.
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->SelAll();
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testLineOfOtherAuthorInFrontOfHeading)
+{
+    // GIVEN a line of Alice in front of another one. Bob deletes it with its paragraph end, and
+    // makes the next one a heading:
+    createTwoParagraphs(u""_ustr, u"title"_ustr);
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u"line"_ustr);
+    selectText(0, 0);
+    deleteTracked();
+    stopRecording();
+    m_pWrtShell->GetCursor()->DeleteMark();
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    m_pWrtShell->SetTextFormatColl(
+        m_pWrtShell->GetTextCollFromPool(SwPoolFormatId::COLL_HEADLINE1));
+
+    // WHEN the document is saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: "line" was a heading.
+    checkSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testPageBreakOfOtherAuthor)
+{
+    // GIVEN a line, and behind it a paragraph of Alice that starts on a new page:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    m_pWrtShell->Insert(u"first"_ustr);
+    m_pWrtShell->SplitNode();
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u"second"_ustr);
+    SvxFormatBreakItem aBreak(SvxBreak::PageBefore, RES_BREAK);
+    m_pWrtShell->SetAttrItem(aBreak);
+    m_pWrtShell->SplitNode();
+    m_pWrtShell->Insert(u"third"_ustr);
+
+    // WHEN another author deletes the whole text, and the document is saved, THEN it does not
+    // change.
+    // Without the accompanying fix in place, this test would have failed: the first line also
+    // started on a new page.
+    // Not compared with the file: the hidden copy of the first line, which is written into it, has
+    // the page break, too. That has always been so.
+    m_pWrtShell->SelAll();
+    deleteTracked();
+    checkSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testListItemWithTextOfOtherAuthor)
+{
+    // GIVEN a list item where Alice added a word, and a line behind it that is not in the list. Bob
+    // deletes the item with its paragraph end:
+    createTwoParagraphs(u"item"_ustr, u"line"_ustr);
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    dispatchCommand(mxComponent, u".uno:DefaultNumbering"_ustr, {});
+    m_pWrtShell->EndPara();
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u" word"_ustr);
+    selectText(0, 0);
+    deleteTracked();
+    stopRecording();
+    m_pWrtShell->GetCursor()->DeleteMark();
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    m_pWrtShell->DelNumRules();
+    CPPUNIT_ASSERT(getContent().indexOf(";list") != -1);
+
+    // WHEN the document is saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: the item was not in the
+    // list anymore.
+    checkSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testFormatWhileInMargin)
+{
+    // GIVEN a tracked deletion of a line, while deletions are shown in the margin:
+    createTwoParagraphs(u"first"_ustr, u"second"_ustr);
+    selectText(0, 0);
+    deleteTracked();
+    stopRecording();
+    m_pWrtShell->GetCursor()->DeleteMark();
+    dispatchCommand(mxComponent, u".uno:ShowChangesInMargin"_ustr, {});
+    comphelper::ScopeGuard g([this] {
+        if (m_pWrtShell->GetViewOptions()->IsShowChangesInMargin())
+            dispatchCommand(mxComponent, u".uno:ShowChangesInMargin"_ustr, {});
+    });
+
+    // WHEN the user centers the paragraph that is left, the document is saved, and deletions are
+    // shown in the text again:
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    dispatchCommand(mxComponent, u".uno:CenterPara"_ustr, {});
+    save(TestFilter::ODT);
+    dispatchCommand(mxComponent, u".uno:ShowChangesInMargin"_ustr, {});
+
+    // THEN that is not replaced by the formatting from before. (It can still be at the wrong one of
+    // both paragraphs.)
+    const OUString aCentered(";adjust" + OUString::number(int(SvxAdjust::Center)));
+    CPPUNIT_ASSERT(getContent().indexOf(aCentered) != -1);
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testHiddenChangeInFrameInHeader)
+{
+    // GIVEN a header with a line that Alice inserted, and that has a text frame. Bob deleted a word
+    // in the frame:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    uno::Reference<beans::XPropertySet> xPageStyle(
+        getStyles(u"PageStyles"_ustr)->getByName(u"Standard"_ustr), uno::UNO_QUERY);
+    xPageStyle->setPropertyValue(u"HeaderIsOn"_ustr, uno::Any(true));
+    auto xHeader = getProperty<uno::Reference<text::XText>>(xPageStyle, u"HeaderText"_ustr);
+    setAuthor(u"Alice"_ustr);
+    xHeader->setString(u"header"_ustr);
+    stopRecording();
+    uno::Reference<lang::XMultiServiceFactory> xFactory(mxComponent, uno::UNO_QUERY);
+    uno::Reference<text::XTextFrame> xFrame(
+        xFactory->createInstance(u"com.sun.star.text.TextFrame"_ustr), uno::UNO_QUERY);
+    uno::Reference<beans::XPropertySet>(xFrame, uno::UNO_QUERY_THROW)
+        ->setPropertyValue(u"AnchorType"_ustr,
+                           uno::Any(text::TextContentAnchorType_AT_CHARACTER));
+    uno::Reference<text::XTextCursor> xCursor = xHeader->createTextCursor();
+    xCursor->gotoStart(false);
+    xCursor->goRight(3, false);
+    xHeader->insertTextContent(xCursor, xFrame, false);
+    xFrame->getText()->setString(u"one two three"_ustr);
+    setAuthor(u"Bob"_ustr);
+    xCursor = xFrame->getText()->createTextCursor();
+    xCursor->gotoStart(false);
+    xCursor->goRight(4, false);
+    xCursor->goRight(4, true);
+    xCursor->setString(u""_ustr);
+    const OUString aBefore = getContent();
+    CPPUNIT_ASSERT(aBefore.indexOf("one two three") != -1);
+    CPPUNIT_ASSERT(aBefore.indexOf("Bob") != -1);
+
+    // WHEN first the deletions are hidden, then the insertions instead, then nothing:
+    IDocumentRedlineAccess& rIDRA = getSwDoc()->getIDocumentRedlineAccess();
+    const RedlineFlags eOther = rIDRA.GetRedlineFlags() & ~RedlineFlags::ShowMask;
+    rIDRA.SetRedlineFlags(eOther | RedlineFlags::ShowInsert);
+    rIDRA.SetRedlineFlags(eOther | RedlineFlags::ShowDelete);
+    rIDRA.SetRedlineFlags(eOther | RedlineFlags::ShowInsert | RedlineFlags::ShowDelete);
+
+    // THEN the document is as before.
+    // Without the accompanying fix in place, this test would have failed: "two" was lost.
+    CPPUNIT_ASSERT_EQUAL(aBefore, getContent());
 }
 }
 

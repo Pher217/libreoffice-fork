@@ -13,6 +13,8 @@
 #include <com/sun/star/text/TextContentAnchorType.hpp>
 #include <com/sun/star/text/XTextContent.hpp>
 
+#include <comphelper/propertyvalue.hxx>
+#include <comphelper/scopeguard.hxx>
 #include <comphelper/sequenceashashmap.hxx>
 #include <editeng/lrspitem.hxx>
 #include <sfx2/linkmgr.hxx>
@@ -33,6 +35,8 @@
 #include <redline.hxx>
 #include <fmtanchr.hxx>
 #include <IDocumentLinksAdministration.hxx>
+#include <IDocumentMarkAccess.hxx>
+#include <names.hxx>
 #include <IDocumentRedlineAccess.hxx>
 #include <IDocumentUndoRedo.hxx>
 
@@ -760,6 +764,112 @@ CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testRedoAllAfterCopyOfTable)
 
     // THEN the text is back:
     CPPUNIT_ASSERT_EQUAL(u"Before"_ustr, getParagraph(1)->getString());
+}
+
+CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testPasteSectionWithTableIntoFootnote)
+{
+    // GIVEN copied text with a section in the middle, which has a table and a line behind it:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"front"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->Insert(u"behind"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->Insert(u"end"_ustr);
+    const SwNodes& rNodes = getSwDoc()->GetNodes();
+    const SwNodeOffset nFirst = rNodes.GetEndOfContent().StartOfSectionIndex() + 1;
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->Down(/*bSelect=*/false);
+    pWrtShell->EndPara(/*bSelect=*/true);
+    dispatchCommand(mxComponent, u".uno:InsertSection"_ustr,
+                    { comphelper::makePropertyValue(u"RegionName"_ustr, u"Mine"_ustr) });
+    CPPUNIT_ASSERT(rNodes[nFirst + 1]->IsSectionNode());
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->Down(/*bSelect=*/false);
+    pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/2,
+                           /*nCols=*/2);
+    CPPUNIT_ASSERT(rNodes[nFirst + 2]->IsTableNode());
+    rNodes[nFirst + 4]->GetTextNode()->InsertText(
+        u"cell"_ustr, SwContentIndex(rNodes[nFirst + 4]->GetTextNode(), 0));
+    // with a bookmark in the last line
+    pWrtShell->SttEndDoc(/*bStt=*/false);
+    SwPaM aEnd(*pWrtShell->GetCursor()->GetPoint());
+    aEnd.SetMark();
+    aEnd.GetMark()->SetContent(1);
+    IDocumentMarkAccess& rMarks = *getSwDoc()->getIDocumentMarkAccess();
+    rMarks.makeMark(aEnd, SwMarkName(u"mark"_ustr), IDocumentMarkAccess::MarkType::BOOKMARK,
+                    sw::mark::InsertMode::New);
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    dispatchCommand(mxComponent, u".uno:EndOfDocumentSel"_ustr, {});
+    dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+
+    // WHEN it is pasted into a footnote:
+    pWrtShell->SttEndDoc(/*bStt=*/false);
+    pWrtShell->InsertFootnote(OUString());
+    pWrtShell->Insert(u"note"_ustr);
+    const SwNodeOffset nNodes = rNodes.Count();
+    // Without the accompanying fix in place, this test would have crashed here: a footnote cannot
+    // have a table, so only its text is copied, but then the nodes behind the section were copied,
+    // too, up to the end of the nodes array.
+    dispatchCommand(mxComponent, u".uno:Paste"_ustr, {});
+
+    // THEN the text of the table is there, and Undo removes it again:
+    OUString aText;
+    for (SwNodeOffset n(0); n < rNodes.GetEndOfInserts().GetIndex(); ++n)
+    {
+        CPPUNIT_ASSERT(!rNodes[n]->IsTableNode());
+        if (rNodes[n]->IsTextNode())
+            aText += rNodes[n]->GetTextNode()->GetText() + "/";
+    }
+    CPPUNIT_ASSERT_EQUAL(u"notefront/cell////behind/end/"_ustr, aText);
+    // and the bookmark is in the last line of the footnote:
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(2), rMarks.getBookmarksCount());
+    const sw::mark::MarkBase* pCopy = *rMarks.getBookmarksBegin();
+    CPPUNIT_ASSERT_EQUAL(u"end"_ustr, pCopy->GetMarkPos().GetNode().GetTextNode()->GetText());
+    CPPUNIT_ASSERT(pCopy->GetMarkPos().GetNode() < rNodes.GetEndOfInserts());
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(nNodes, rNodes.Count());
+}
+
+CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testPasteSectionBehindFirstLine)
+{
+    // GIVEN a copied section that starts with a table, and a document with one line, and an empty
+    // paragraph behind it:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"section"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->EndPara(/*bSelect=*/true);
+    dispatchCommand(mxComponent, u".uno:InsertSection"_ustr,
+                    { comphelper::makePropertyValue(u"RegionName"_ustr, u"Mine"_ustr) });
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/1,
+                           /*nCols=*/1);
+    for (int i = 0; i < 3; ++i)
+        pWrtShell->SelAll();
+    dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+    uno::Reference<lang::XComponent> xSource = mxComponent;
+    comphelper::ScopeGuard g([&xSource] { xSource->dispose(); });
+    mxComponent.clear();
+    createSwDoc();
+    pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"line"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->EndPara();
+
+    // WHEN the section is pasted at the end of the line:
+    dispatchCommand(mxComponent, u".uno:Paste"_ustr, {});
+
+    // THEN the empty paragraph is still there.
+    // Without the accompanying fix in place, this test would have failed: it was deleted, and the
+    // document ended with the section.
+    const SwNodes& rNodes = getSwDoc()->GetNodes();
+    const SwNodeOffset nLast = rNodes.GetEndOfContent().GetIndex() - 1;
+    CPPUNIT_ASSERT(rNodes[rNodes.GetEndOfContent().StartOfSectionIndex() + 2]->IsSectionNode());
+    CPPUNIT_ASSERT(rNodes[nLast]->IsTextNode());
+    CPPUNIT_ASSERT(!rNodes[nLast]->FindSectionNode());
 }
 
 CPPUNIT_PLUGIN_IMPLEMENT();

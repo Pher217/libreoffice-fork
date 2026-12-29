@@ -192,8 +192,8 @@ public:
     void MoveRange( SwPaM&, SwPosition&, SwNodes& rNodes );
 
     void Copy_( const SwNodeRange& rRg, SwNode& rInsPos,
-                bool bNewFrames = true ) const
-        {   CopyNodes( rRg, rInsPos, bNewFrames ); }
+                bool bNewFrames = true, bool bTableInsDummyNode = false ) const
+        {   CopyNodes( rRg, rInsPos, bNewFrames, bTableInsDummyNode ); }
 
     void SectionUp( SwNodeRange *);
     void SectionDown( SwNodeRange *pRange, SwStartNodeType = SwNormalStartNode );

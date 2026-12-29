@@ -1122,11 +1122,13 @@ SwFEShell::Paste(SwDoc& rClpDoc, bool const bNestedTable)
                         && aCpyPam.End()->GetNodeIndex() == aCpyPam.Start()->GetNode().EndOfSectionIndex() + 1
                         && aCpyPam.End()->GetNode().IsTextNode()
                         && aCpyPam.End()->GetNode().GetTextNode()->Len() == 0);
+                    SwTextNode const*const pInsNode(rInsPos.GetNode().GetTextNode());
+                    bool const isEmptyParagraph(pInsNode && pInsNode->Len() == 0);
 
                     rClpDoc.getIDocumentContentOperations().CopyRange(aCpyPam, rInsPos, SwCopyFlags::CheckPosInFly);
                     // Note: aCpyPam is invalid now
 
-                    if (isSourceSection
+                    if (isSourceSection && isEmptyParagraph
                         && aIndexBefore.GetNode().IsStartNode()
                         && rInsPos.GetNode().GetTextNode()->Len() == 0)
                     {   // if there is an empty text node at the start, it
