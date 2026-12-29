@@ -32,6 +32,7 @@
 #include <poolfmt.hxx>
 #include <ftnfrm.hxx>
 #include <ndindex.hxx>
+#include <redline.hxx>
 #include <fmtftntx.hxx>
 #include <section.hxx>
 #include <calbck.hxx>
@@ -427,6 +428,8 @@ void SwTextFootnote::CopyFootnote(
         // after:    Src: SxxxE,  Dst: SxxxE
         ++aStart;
         rDstNodes.Delete( aStart, nDestLen );
+
+        sw::CopyRedlinesInHiddenContent( aRg, *rDstNodes[rDest.GetStartNode()->GetIndex() + 1] );
     }
 
     // also copy user defined number string

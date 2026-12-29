@@ -225,3 +225,8 @@ sw/qa/extras/ww8export/ww8export4.cxx
 sw/source/filter/ww8/wrtw8sty.cxx
 sw/source/filter/ww8/wrtww8.hxx
 sw/source/filter/ww8/ww8atr.cxx
+# Writer: saving a document with tracked deletions changed the open document. Also in docredln.cxx
+# and in both DocumentRedlineManager.cxx above.
+sw/inc/redline.hxx
+sw/source/core/doc/DocumentLayoutManager.cxx
+sw/source/core/txtnode/atrftn.cxx

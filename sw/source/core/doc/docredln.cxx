@@ -25,6 +25,7 @@
 #include <tools/datetimeutils.hxx>
 #include <hintids.hxx>
 #include <svl/itemiter.hxx>
+#include <editeng/formatbreakitem.hxx>
 #include <editeng/prntitem.hxx>
 #include <comphelper/lok.hxx>
 #include <comphelper/string.hxx>
@@ -63,6 +64,7 @@
 #include <txtfld.hxx>
 
 #include <flowfrm.hxx>
+#include <fmtpdsc.hxx>
 #include <txtfrm.hxx>
 #include <annotationmark.hxx>
 
@@ -1694,7 +1696,7 @@ void SwRangeRedline::Show(sal_uInt16 nLoop, size_t nMyPos, bool bForced)
             {
             case 0: MoveToSection();    break;
             case 1: CopyToSection();    break;
-            case 2: DelCopyOfSection(nMyPos); break;
+            case 2: DelCopyOfSection(); break;
             }
         }
         break;
@@ -1730,7 +1732,7 @@ void SwRangeRedline::Hide(sal_uInt16 nLoop, size_t nMyPos, bool /*bForced*/)
         {
         case 0: MoveToSection();    break;
         case 1: CopyToSection();    break;
-        case 2: DelCopyOfSection(nMyPos); break;
+        case 2: DelCopyOfSection(); break;
         }
         break;
 
@@ -1766,7 +1768,7 @@ void SwRangeRedline::ShowOriginal(sal_uInt16 nLoop, size_t nMyPos, bool /*bForce
         {
         case 0: MoveToSection();    break;
         case 1: CopyToSection();    break;
-        case 2: DelCopyOfSection(nMyPos); break;
+        case 2: DelCopyOfSection(); break;
         }
         break;
 
@@ -1992,6 +1994,38 @@ void SwRangeRedline::MoveToSection()
         InvalidateRange(Invalidation::Remove);
 }
 
+void sw::CopyRedlinesInHiddenContent(const SwNodeRange& rSource, SwNode& rDest)
+{
+    SwNodes& rNodes = rDest.GetNodes();
+    IDocumentRedlineAccess& rIDRA = rNodes.GetDoc().getIDocumentRedlineAccess();
+    if (&rSource.aStart.GetNodes() != &rNodes || !rIDRA.IsRedlineMove() || !rIDRA.IsIgnoreRedline())
+        return;
+
+    SwRedlineTable& rTable = rIDRA.GetRedlineTable();
+    const SwNodeOffset nOffset = rDest.GetIndex() - rSource.aStart.GetIndex();
+    std::vector<SwRangeRedline*> aCopies;
+    for (const SwRangeRedline* pRedline : rTable)
+    {
+        if (pRedline->Start()->GetNode() < rSource.aStart.GetNode()
+            || rSource.aEnd.GetNode() <= pRedline->End()->GetNode())
+        {
+            continue;
+        }
+        SwRangeRedline* pCopy = new SwRangeRedline(*pRedline);
+        for (bool bOne : { true, false })
+        {
+            const SwPosition& rOld = pRedline->GetBound(bOne);
+            SwPosition& rNew = pCopy->GetBound(bOne);
+            rNew.Assign(rOld.GetNodeIndex() + nOffset);
+            if (rNew.GetNode().IsContentNode())
+                rNew.SetContent(rOld.GetContentIndex());
+        }
+        aCopies.push_back(pCopy);
+    }
+    for (SwRangeRedline* pCopy : aCopies)
+        rTable.Insert(pCopy);
+}
+
 void SwRangeRedline::CopyToSection()
 {
     if( m_oContentSect )
@@ -2066,7 +2100,26 @@ void SwRangeRedline::CopyToSection()
     rDoc.getIDocumentRedlineAccess().SetRedlineMove( bSaveRdlMoveFlg );
 }
 
-void SwRangeRedline::DelCopyOfSection(size_t nMyPos)
+bool SwRangeRedline::IsBehindHiddenPartOfPara() const
+{
+    const SwRedlineTable& rTable = GetDoc().getIDocumentRedlineAccess().GetRedlineTable();
+    for (auto it = std::find(rTable.begin(), rTable.end(), this); it != rTable.begin();)
+    {
+        const SwRangeRedline& rPrev = **--it;
+        if (*rPrev.End() != *Start())
+            return false;
+        // only one paragraph, so the change started in this one
+        if (rPrev.m_oContentSect
+            && rPrev.m_oContentSect->GetNode().EndOfSectionIndex()
+                   == rPrev.m_oContentSect->GetIndex() + 2)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void SwRangeRedline::DelCopyOfSection()
 {
     if( !m_oContentSect )
         return;
@@ -2078,6 +2131,7 @@ void SwRangeRedline::DelCopyOfSection(size_t nMyPos)
     SwContentNode* pCSttNd = pStart->GetNode().GetContentNode();
     SwContentNode* pCEndNd = pEnd->GetNode().GetContentNode();
 
+    SwNodes& rNodes = rDoc.GetNodes();
     std::vector<SwPosition*> aAtEnd;
     if( !pCSttNd )
     {
@@ -2089,7 +2143,21 @@ void SwRangeRedline::DelCopyOfSection(size_t nMyPos)
             for( SwPosition* pBound : { &pRedl->GetBound(), &pRedl->GetBound(false) } )
             {
                 if( *pBound == *pStart )
+                {
                     *pBound = *pEnd;
+                    // This one ended in front of the table or section that is removed now. From now
+                    // on it ends in the paragraph behind that, as CopyToSection() would do it:
+                    // MoveFromSection() must not join its last paragraph with that text.
+                    if( pRedl != this && pCEndNd && pRedl->m_bDelLastPara && pRedl->m_oContentSect )
+                    {
+                        pRedl->m_bDelLastPara = false;
+                        const SwNode& rSect = pRedl->m_oContentSect->GetNode();
+                        SwTextNode* pLast
+                            = rNodes[rSect.EndOfSectionIndex() - 1]->GetTextNode();
+                        if( pLast && pCEndNd->IsTextNode() )
+                            pCEndNd->GetTextNode()->CopyCollFormat( *pLast );
+                    }
+                }
                 if( *pBound == *pEnd )
                     aAtEnd.push_back( pBound );
             }
@@ -2106,6 +2174,9 @@ void SwRangeRedline::DelCopyOfSection(size_t nMyPos)
     {
         if( pCSttNd && !pCEndNd )
             m_bDelLastPara = true;
+        // The paragraph cannot be deleted if there is other text in front of the range, or text of
+        // a change that is already hidden, and that must be put back into it.
+        const bool bKeepPara = pStart->GetContentIndex() != 0 || IsBehindHiddenPartOfPara();
         rDoc.getIDocumentContentOperations().DeleteRange( aPam );
 
         // The end node is still there, but if it is empty now, DeleteRange() moved these positions
@@ -2117,7 +2188,11 @@ void SwRangeRedline::DelCopyOfSection(size_t nMyPos)
                 pBound->Assign( *pCEndNd );
         }
 
-        if( m_bDelLastPara )
+        if( m_bDelLastPara && bKeepPara )
+        {
+            *pEnd = *pStart;
+        }
+        else if( m_bDelLastPara )
         {
             // To prevent dangling references to the paragraph to
             // be deleted, redline that point into this paragraph should be
@@ -2126,7 +2201,8 @@ void SwRangeRedline::DelCopyOfSection(size_t nMyPos)
             // bDelLastPara condition above), only redlines before the
             // current ones can be affected.
             const SwRedlineTable& rTable = rDoc.getIDocumentRedlineAccess().GetRedlineTable();
-            size_t n = nMyPos;
+            // not nMyPos: redlines in footnotes and frames of the range were deleted
+            size_t n = std::find(rTable.begin(), rTable.end(), this) - rTable.begin();
             for( bool bBreak = false; !bBreak && n > 0; )
             {
                 --n;
@@ -2157,10 +2233,53 @@ void SwRangeRedline::DelCopyOfSection(size_t nMyPos)
         rDoc.getIDocumentContentOperations().DeleteRange( aPam );
     }
 
+    // If this change ended in front of a table that was deleted before, the end is in the paragraph
+    // behind the table, but without a content index. Resort() would put this change in front of
+    // others that are at the same position now, and Show() would restore them in the wrong order.
+    for( SwPosition* pBound : { pStart, pEnd } )
+    {
+        const SwContentNode* pNode = pBound->GetNode().GetContentNode();
+        if( pNode && !pBound->GetContentNode() )
+            pBound->AssignStartIndex( *pNode );
+    }
+
     if( pStart == GetPoint() )
         Exchange();
 
     DeleteMark();
+}
+
+namespace
+{
+/// Keeps the style and the direct formatting of a paragraph.
+class lcl_ParaFormat
+{
+    SwFormatColl* m_pColl;
+    SwAttrSet m_aAttrs;
+
+public:
+    explicit lcl_ParaFormat(const SwTextNode& rNode)
+        : m_pColl(rNode.GetFormatColl())
+        , m_aAttrs(const_cast<SwDoc&>(rNode.GetDoc()).GetAttrPool(), aTextNodeSetRange)
+    {
+        if (rNode.HasSwAttrSet())
+            m_aAttrs.Put(*rNode.GetpSwAttrSet());
+        // Joining and splitting paragraphs already handles these.
+        m_aAttrs.ClearItem(RES_PAGEDESC);
+        m_aAttrs.ClearItem(RES_BREAK);
+    }
+
+    void Set(SwContentNode& rNode)
+    {
+        if (const SwFormatPageDesc* pItem = rNode.GetSwAttrSet().GetItemIfSet(RES_PAGEDESC, false))
+            m_aAttrs.Put(*pItem);
+        if (const SvxFormatBreakItem* pItem = rNode.GetSwAttrSet().GetItemIfSet(RES_BREAK, false))
+            m_aAttrs.Put(*pItem);
+        rNode.ResetAllAttr();
+        rNode.ChgFormatColl(m_pColl);
+        rNode.SetAttr(m_aAttrs);
+    }
+};
 }
 
 void SwRangeRedline::MoveFromSection(size_t nMyPos)
@@ -2225,12 +2344,29 @@ void SwRangeRedline::MoveFromSection(size_t nMyPos)
             SwNodeIndex aNdIdx( GetPoint()->GetNode(), -1 );
             const sal_Int32 nPos = GetPoint()->GetContentIndex();
 
+            // If the change starts with a whole paragraph, moving it in front of the paragraph
+            // behind the change would give one of them the style and attributes of the other one.
+            // The last paragraph of the section has the format of the one that the change ends in.
+            std::optional<lcl_ParaFormat> oFirstFormat, oLastFormat;
+            const SwTextNode* pFirstNd = aPam.GetMark()->GetNode().GetTextNode();
+            const SwTextNode* pLastNd = aPam.GetPoint()->GetNode().GetTextNode();
+            if( pFirstNd && pLastNd && pFirstNd != pLastNd && !nPos
+                && GetPoint()->GetNode().IsTextNode() )
+            {
+                oFirstFormat.emplace( *pFirstNd );
+                oLastFormat.emplace( *pLastNd );
+            }
+
             SwPosition aPos( *GetPoint() );
             if( m_bDelLastPara && *aPam.GetPoint() == *aPam.GetMark() )
             {
-                aPos.Adjust(SwNodeOffset(-1));
+                // only the end of a paragraph, which can still be there
+                if( !aPos.GetNode().IsContentNode() )
+                {
+                    aPos.Adjust(SwNodeOffset(-1));
 
-                rDoc.getIDocumentContentOperations().AppendTextNode( aPos );
+                    rDoc.getIDocumentContentOperations().AppendTextNode( aPos );
+                }
             }
             else
             {
@@ -2244,6 +2380,10 @@ void SwRangeRedline::MoveFromSection(size_t nMyPos)
             pCNd = GetMark()->GetNode().GetContentNode();
             if( pCNd )
                 GetMark()->SetContent( nPos );
+            if( oFirstFormat && pCNd )
+                oFirstFormat->Set( *pCNd );
+            if( oLastFormat && GetPointContentNode() )
+                oLastFormat->Set( *GetPointContentNode() );
 
             if( m_bDelLastPara )
             {

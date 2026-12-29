@@ -1142,6 +1142,244 @@ CPPUNIT_TEST_FIXTURE(TrackedTableTest, testDeleteFromFirstCellToBehindTable)
     dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
     CPPUNIT_ASSERT_EQUAL(sal_Int32(1), m_xTables->getCount());
 }
+
+/// Saving hides the tracked deletions for a moment, and must not change the document.
+class SaveTrackedDeleteTest : public Test
+{
+public:
+    void tearDown() override
+    {
+        SwModule::get()->SetRedlineAuthor(SwResId(STR_REDLINE_UNKNOWN_AUTHOR));
+        Test::tearDown();
+    }
+
+protected:
+    SwWrtShell* m_pWrtShell = nullptr;
+
+    /// Records what follows as a change of rAuthor.
+    void setAuthor(const OUString& rAuthor)
+    {
+        IDocumentRedlineAccess& rIDRA = getSwDoc()->getIDocumentRedlineAccess();
+        rIDRA.SetRedlineFlags(rIDRA.GetRedlineFlags() | RedlineFlags::On);
+        SwModule::get()->SetRedlineAuthor(rAuthor);
+    }
+
+    /// The text with footnotes, frames, tables and paragraph styles, and all tracked changes.
+    OUString getContent()
+    {
+        const SwNodes& rNodes = getSwDoc()->GetNodes();
+        const SwNodeOffset nBody = rNodes.GetEndOfContent().StartOfSectionIndex();
+        OUStringBuffer aRet;
+        for (SwNodeOffset n(0); n < rNodes.GetEndOfContent().GetIndex(); ++n)
+        {
+            if (const SwTextNode* pTextNode = rNodes[n]->GetTextNode())
+                aRet.append(pTextNode->GetText() + "(" + pTextNode->GetTextColl()->GetName().toString()
+                            + ")");
+            else if (rNodes[n]->IsTableNode() || rNodes[n]->IsSectionNode())
+                aRet.append("[");
+        }
+        for (const SwRangeRedline* pRedline :
+             getSwDoc()->getIDocumentRedlineAccess().GetRedlineTable())
+        {
+            aRet.append(" " + pRedline->GetAuthorString());
+            for (const SwPosition* pPos : { pRedline->Start(), pRedline->End() })
+                aRet.append(":" + OUString::number(sal_Int32(pPos->GetNodeIndex() - nBody)) + "/"
+                            + OUString::number(pPos->GetContentIndex()));
+        }
+        return aRet.makeStringAndClear();
+    }
+
+    /// Deletes the selection as Bob, saves, and compares. With bReload, also what is in the file.
+    void deleteAndSave(bool bReload = true)
+    {
+        const OUString aInserted = getContent();
+        setAuthor(u"Bob"_ustr);
+        dispatchCommand(mxComponent, u".uno:Delete"_ustr, {});
+        const OUString aDeleted = getContent();
+        CPPUNIT_ASSERT(aDeleted.indexOf("Bob") != -1);
+        for (TestFilter eFilter : { TestFilter::DOCX, TestFilter::DOC, TestFilter::RTF,
+                                    TestFilter::PDF_WRITER, TestFilter::ODT, TestFilter::ODT })
+        {
+            save(eFilter);
+            CPPUNIT_ASSERT_EQUAL(aDeleted, getContent());
+        }
+        dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+        CPPUNIT_ASSERT_EQUAL(aInserted, getContent());
+        dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
+        CPPUNIT_ASSERT_EQUAL(aDeleted, getContent());
+        if (!bReload)
+            return;
+        saveAndReload(TestFilter::ODT);
+        CPPUNIT_ASSERT_EQUAL(aDeleted, getContent());
+    }
+
+    /// A line, and behind it a table of Alice with rBehind in the paragraph behind the table.
+    void createTrackedTable(const OUString& rBehind)
+    {
+        createSwDoc();
+        m_pWrtShell = getSwDocShell()->GetWrtShell();
+        m_pWrtShell->Insert(u"Before"_ustr);
+        m_pWrtShell->SplitNode();
+        setAuthor(u"Alice"_ustr);
+        m_pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0),
+                                 /*nRows=*/1, /*nCols=*/1);
+        m_pWrtShell->SttEndDoc(/*bStt=*/false);
+        m_pWrtShell->Insert(rBehind);
+    }
+};
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testAllWithTrackedTable)
+{
+    // GIVEN a tracked table with text of the same author behind it:
+    createTrackedTable(u"After"_ustr);
+
+    // WHEN another author deletes the whole text, and the document is saved, THEN it does not
+    // change, and the file has everything.
+    // Without the accompanying fix in place, this test would have failed: "After" was gone from the
+    // open document.
+    m_pWrtShell->SelAll();
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testAllWithTrackedTableAtEnd)
+{
+    // GIVEN a tracked table with an empty paragraph behind it:
+    createTrackedTable(u""_ustr);
+
+    // WHEN another author deletes the whole text, and the document is saved, THEN it does not
+    // change.
+    // Without the accompanying fix in place, this test would have failed: the empty paragraph was
+    // gone from the open document.
+    m_pWrtShell->SelAll();
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testFromParagraphEndToTrackedTable)
+{
+    // GIVEN a tracked table, and a selection from the end of the line in front of it:
+    createTrackedTable(u"After"_ustr);
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->EndPara();
+    dispatchCommand(mxComponent, u".uno:EndOfDocumentSel"_ustr, {});
+
+    // WHEN another author deletes that, and the document is saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: "Before" was gone from
+    // the open document and from the file, although it was not deleted.
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testParagraphInFrontOfHeading)
+{
+    // GIVEN a line in front of a heading, and a selection from its start to that of the heading:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    m_pWrtShell->Insert(u"text"_ustr);
+    m_pWrtShell->SplitNode();
+    m_pWrtShell->Insert(u"title"_ustr);
+    m_pWrtShell->SetTextFormatColl(
+        m_pWrtShell->GetTextCollFromPool(SwPoolFormatId::COLL_HEADLINE1));
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->Down(/*bSelect=*/true);
+
+    // WHEN that is deleted, and the document is saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: the line had become a
+    // heading.
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testChangeInFootnote)
+{
+    // GIVEN a line with a footnote, where Alice inserted the text of the footnote:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    m_pWrtShell->Insert(u"text"_ustr);
+    m_pWrtShell->InsertFootnote(OUString());
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u"note"_ustr);
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    CPPUNIT_ASSERT(getContent().indexOf("Alice") != -1);
+
+    // WHEN another author deletes the line, and the document is saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: the text of the footnote
+    // was not a tracked change anymore.
+    m_pWrtShell->SelAll();
+    deleteAndSave(/*bReload=*/false);
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testLineAndParagraphEndOfOtherAuthors)
+{
+    // GIVEN a line of Alice, whose paragraph end was inserted by Carol, and a table of Alice:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u"line"_ustr);
+    setAuthor(u"Carol"_ustr);
+    m_pWrtShell->SplitNode();
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/1,
+                             /*nCols=*/1);
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    m_pWrtShell->Insert(u"After"_ustr);
+
+    // WHEN another author deletes the whole text, and the document is saved, THEN it does not
+    // change.
+    // Without the accompanying fix in place, this test would have failed: "line" was put into the
+    // paragraph behind the table.
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->SelAll();
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testLinesInFrontOfOwnTable)
+{
+    // GIVEN a line, a line of Alice, a table of Bob, and a line that is not tracked:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    m_pWrtShell->Insert(u"first"_ustr);
+    m_pWrtShell->SplitNode();
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u"second"_ustr);
+    m_pWrtShell->SplitNode();
+    setAuthor(u"Bob"_ustr);
+    m_pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/1,
+                             /*nCols=*/1);
+    IDocumentRedlineAccess& rIDRA = getSwDoc()->getIDocumentRedlineAccess();
+    rIDRA.SetRedlineFlags(rIDRA.GetRedlineFlags() & ~RedlineFlags::On);
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    m_pWrtShell->Insert(u"behind"_ustr);
+
+    // WHEN Bob deletes the whole text, which really removes his own table, and the document is
+    // saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: the two lines were
+    // swapped, also in the file.
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->SelAll();
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testChangesInFootnotesAndTrackedTable)
+{
+    // GIVEN a tracked table, and a line with footnotes in front of it, where Alice inserted the
+    // text of the footnotes:
+    createTrackedTable(u"After"_ustr);
+    for (int i = 0; i < 3; ++i)
+    {
+        m_pWrtShell->SttEndDoc(/*bStt=*/true);
+        IDocumentRedlineAccess& rIDRA = getSwDoc()->getIDocumentRedlineAccess();
+        rIDRA.SetRedlineFlags(rIDRA.GetRedlineFlags() & ~RedlineFlags::On);
+        m_pWrtShell->InsertFootnote(OUString());
+        setAuthor(u"Alice"_ustr);
+        m_pWrtShell->Insert(u"note"_ustr);
+    }
+
+    // WHEN another author deletes the whole text, and the document is saved, THEN it does not
+    // change.
+    // Without the accompanying fix in place, this test would have failed: the table and the text
+    // behind it were there twice.
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    m_pWrtShell->SelAll();
+    deleteAndSave(/*bReload=*/false);
+}
 }
 
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */

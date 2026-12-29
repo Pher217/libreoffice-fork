@@ -176,7 +176,8 @@ class SAL_DLLPUBLIC_RTTI SwRangeRedline final : public SwPaM, public ISwContentI
 
     void MoveToSection();
     void CopyToSection();
-    void DelCopyOfSection(size_t nMyPos);
+    void DelCopyOfSection();
+    bool IsBehindHiddenPartOfPara() const;
     void MoveFromSection(size_t nMyPos);
 
 public:
@@ -352,6 +353,10 @@ public:
 namespace sw {
 
 std::vector<std::unique_ptr<SwRangeRedline>> GetAllValidRanges(std::unique_ptr<SwRangeRedline> p);
+
+/** For SwRangeRedline::CopyToSection(): the content rSource of a footnote or text frame was copied to
+    rDest and the nodes behind it. Copies the redlines in it, too, because the original is deleted. */
+void CopyRedlinesInHiddenContent(const SwNodeRange& rSource, SwNode& rDest);
 
 } // namespace sw
 
