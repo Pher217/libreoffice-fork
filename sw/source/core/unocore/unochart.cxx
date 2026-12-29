@@ -1856,6 +1856,9 @@ SwChartDataSequence::SwChartDataSequence( const SwChartDataSequence &rObj ) :
 
 SwChartDataSequence::~SwChartDataSequence()
 {
+    SolarMutexGuard aGuard;
+    m_pTableCursor.reset(nullptr);
+    EndListeningAll();
 }
 
 OUString SAL_CALL SwChartDataSequence::getSourceRangeRepresentation(  )

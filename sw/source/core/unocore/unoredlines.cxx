@@ -116,10 +116,13 @@ SwXRedlineEnumeration::SwXRedlineEnumeration(SwDoc& rDoc) :
 
 SwXRedlineEnumeration::~SwXRedlineEnumeration()
 {
+    SolarMutexGuard aGuard;
+    EndListeningAll();
 }
 
 sal_Bool SwXRedlineEnumeration::hasMoreElements()
 {
+    SolarMutexGuard aGuard;
     if(!m_pDoc)
         throw uno::RuntimeException();
     return m_pDoc->getIDocumentRedlineAccess().GetRedlineTable().size() > m_nCurrentIndex;
@@ -127,6 +130,7 @@ sal_Bool SwXRedlineEnumeration::hasMoreElements()
 
 uno::Any SwXRedlineEnumeration::nextElement()
 {
+    SolarMutexGuard aGuard;
     if(!m_pDoc)
         throw uno::RuntimeException();
     const SwRedlineTable& rRedTable = m_pDoc->getIDocumentRedlineAccess().GetRedlineTable();

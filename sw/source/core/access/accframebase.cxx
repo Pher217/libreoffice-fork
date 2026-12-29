@@ -195,6 +195,8 @@ bool SwAccessibleFrameBase::HasCursor()
 
 SwAccessibleFrameBase::~SwAccessibleFrameBase()
 {
+    SolarMutexGuard aGuard;
+    EndListeningAll();
 }
 
 void SwAccessibleFrameBase::Notify(const SfxHint& rHint)

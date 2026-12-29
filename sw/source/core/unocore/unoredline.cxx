@@ -553,6 +553,14 @@ SwXRedline::~SwXRedline()
 {
 }
 
+void SwXRedline::release() noexcept
+{
+    // The last reference of a remote client is released on another thread. Notify() must not return
+    // this object then, and the destructor removes it from the listeners of the document.
+    SolarMutexGuard aGuard;
+    OWeakObject::release();
+}
+
 uno::Reference< beans::XPropertySetInfo > SwXRedline::getPropertySetInfo(  )
 {
     static uno::Reference< beans::XPropertySetInfo >  xRef =
@@ -722,6 +730,7 @@ uno::Type SwXRedline::getElementType(  )
 
 sal_Bool SwXRedline::hasElements(  )
 {
+    SolarMutexGuard aGuard;
     if (!GetDoc())
         throw uno::RuntimeException();
     return nullptr != m_pRedline->GetContentIdx();

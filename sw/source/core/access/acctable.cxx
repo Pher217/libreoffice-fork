@@ -589,6 +589,7 @@ SwAccessibleTable::~SwAccessibleTable()
     SolarMutexGuard aGuard;
 
     mpTableData.reset();
+    EndListeningAll();
 }
 
 void SwAccessibleTable::Notify(const SfxHint& rHint)

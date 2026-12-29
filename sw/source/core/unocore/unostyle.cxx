@@ -3640,6 +3640,8 @@ SwXAutoStyleFamily::SwXAutoStyleFamily(SwDocShell* pDocSh, IStyleAccess::SwAutoS
 
 SwXAutoStyleFamily::~SwXAutoStyleFamily()
 {
+    SolarMutexGuard aGuard;
+    EndListeningAll();
 }
 
 void SwXAutoStyleFamily::Notify(const SfxHint& rHint)
@@ -3890,6 +3892,7 @@ uno::Reference< style::XAutoStyle > SwXAutoStyleFamily::insertStyle(
 
 uno::Reference< container::XEnumeration > SwXAutoStyleFamily::createEnumeration(  )
 {
+    SolarMutexGuard aGuard;
     if( !m_pDocShell )
         throw uno::RuntimeException();
     return uno::Reference< container::XEnumeration >
@@ -3958,6 +3961,9 @@ SwXAutoStylesEnumerator::SwXAutoStylesEnumerator( SwDoc& rDoc, IStyleAccess::SwA
 
 SwXAutoStylesEnumerator::~SwXAutoStylesEnumerator()
 {
+    SolarMutexGuard aGuard;
+    m_pImpl.reset();
+    EndListeningAll();
 }
 
 void SwXAutoStylesEnumerator::Notify( const SfxHint& rHint)
@@ -3968,6 +3974,7 @@ void SwXAutoStylesEnumerator::Notify( const SfxHint& rHint)
 
 sal_Bool SwXAutoStylesEnumerator::hasMoreElements(  )
 {
+    SolarMutexGuard aGuard;
     if( !m_pImpl )
         throw uno::RuntimeException();
     return m_pImpl->hasMoreElements();
@@ -3975,6 +3982,7 @@ sal_Bool SwXAutoStylesEnumerator::hasMoreElements(  )
 
 uno::Any SwXAutoStylesEnumerator::nextElement(  )
 {
+    SolarMutexGuard aGuard;
     if( !m_pImpl )
         throw uno::RuntimeException();
     uno::Any aRet;

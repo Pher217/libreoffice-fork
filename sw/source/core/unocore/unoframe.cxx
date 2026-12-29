@@ -3591,7 +3591,10 @@ SwXOLEListener::SwXOLEListener( SwFormat& rOLEFormat, uno::Reference< XModel > x
 }
 
 SwXOLEListener::~SwXOLEListener()
-{}
+{
+    SolarMutexGuard aGuard;
+    EndListeningAll();
+}
 
 void SwXOLEListener::modified( const lang::EventObject& /*rEvent*/ )
 {
