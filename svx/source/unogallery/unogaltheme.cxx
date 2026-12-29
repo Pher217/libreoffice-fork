@@ -286,6 +286,8 @@ void SAL_CALL GalleryTheme::removeByIndex( sal_Int32 nIndex )
     {
         if( ( nIndex < 0 ) || ( nIndex >= getCount() ) )
             throw lang::IndexOutOfBoundsException();
+        if( mpTheme->IsReadOnly() )
+            throw uno::RuntimeException( u"the gallery theme is read-only"_ustr );
         mpTheme->RemoveObject( nIndex );
     }
 }
