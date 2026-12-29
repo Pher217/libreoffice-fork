@@ -1201,7 +1201,8 @@ void SwSectionNode::DelFrames(SwRootFrame const*const /*FIXME TODO*/, bool const
     }
 }
 
-SwSectionNode* SwSectionNode::MakeCopy( SwDoc& rDoc, const SwNodeIndex& rIdx ) const
+SwSectionNode* SwSectionNode::MakeCopy( SwDoc& rDoc, const SwNodeIndex& rIdx,
+                                        bool bTableInsDummyNode ) const
 {
     // In which array am I: Nodes, UndoNodes?
     const SwNodes& rNds = GetNodes();
@@ -1254,7 +1255,7 @@ SwSectionNode* SwSectionNode::MakeCopy( SwDoc& rDoc, const SwNodeIndex& rIdx ) c
         pNewSect->SetEditInReadonly();
 
     SwNodeRange aRg( *this, SwNodeOffset(+1), *EndOfSectionNode() ); // Where am I?
-    rNds.Copy_( aRg, aInsPos.GetNode(), false );
+    rNds.Copy_( aRg, aInsPos.GetNode(), false, bTableInsDummyNode );
 
     // Delete all Frames from the copied Area. They are created when creating
     // the SectionFrames.

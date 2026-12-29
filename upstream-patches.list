@@ -238,5 +238,10 @@ sw/source/core/unocore/unoframe.cxx
 sw/source/core/unocore/unoredline.cxx
 sw/source/core/unocore/unoredlines.cxx
 sw/source/core/unocore/unostyle.cxx
+# Writer: bookmarks behind a section with a table that is pasted into a footnote. Also in nodes.cxx
+# above; the test is in undo.cxx.
+sw/inc/ndarr.hxx
+sw/inc/node.hxx
+sw/source/core/docnode/ndsect.cxx
 # Writer: paste a section behind the first line. The test is in undo.cxx above.
 sw/source/core/frmedt/fecopy.cxx

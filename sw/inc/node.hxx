@@ -615,7 +615,8 @@ public:
        The content frames created are put into the respective layout. */
     void MakeFramesForAdjacentContentNode(const SwNodeIndex & rIdx);
 
-    SwSectionNode* MakeCopy( SwDoc&, const SwNodeIndex& ) const;
+    /// bTableInsDummyNode: see SwNodes::CopyNodes()
+    SwSectionNode* MakeCopy( SwDoc&, const SwNodeIndex&, bool bTableInsDummyNode = false ) const;
 
     /// Set pointer in format of section on itself.
     void NodesArrChgd();

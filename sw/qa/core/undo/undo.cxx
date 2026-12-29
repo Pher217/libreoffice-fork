@@ -35,6 +35,8 @@
 #include <redline.hxx>
 #include <fmtanchr.hxx>
 #include <IDocumentLinksAdministration.hxx>
+#include <IDocumentMarkAccess.hxx>
+#include <names.hxx>
 #include <IDocumentRedlineAccess.hxx>
 #include <IDocumentUndoRedo.hxx>
 
@@ -789,6 +791,14 @@ CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testPasteSectionWithTableIntoFootnote)
     CPPUNIT_ASSERT(rNodes[nFirst + 2]->IsTableNode());
     rNodes[nFirst + 4]->GetTextNode()->InsertText(
         u"cell"_ustr, SwContentIndex(rNodes[nFirst + 4]->GetTextNode(), 0));
+    // with a bookmark in the last line
+    pWrtShell->SttEndDoc(/*bStt=*/false);
+    SwPaM aEnd(*pWrtShell->GetCursor()->GetPoint());
+    aEnd.SetMark();
+    aEnd.GetMark()->SetContent(1);
+    IDocumentMarkAccess& rMarks = *getSwDoc()->getIDocumentMarkAccess();
+    rMarks.makeMark(aEnd, SwMarkName(u"mark"_ustr), IDocumentMarkAccess::MarkType::BOOKMARK,
+                    sw::mark::InsertMode::New);
     pWrtShell->SttEndDoc(/*bStt=*/true);
     dispatchCommand(mxComponent, u".uno:EndOfDocumentSel"_ustr, {});
     dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
@@ -812,6 +822,11 @@ CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testPasteSectionWithTableIntoFootnote)
             aText += rNodes[n]->GetTextNode()->GetText() + "/";
     }
     CPPUNIT_ASSERT_EQUAL(u"notefront/cell////behind/end/"_ustr, aText);
+    // and the bookmark is in the last line of the footnote:
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(2), rMarks.getBookmarksCount());
+    const sw::mark::MarkBase* pCopy = *rMarks.getBookmarksBegin();
+    CPPUNIT_ASSERT_EQUAL(u"end"_ustr, pCopy->GetMarkPos().GetNode().GetTextNode()->GetText());
+    CPPUNIT_ASSERT(pCopy->GetMarkPos().GetNode() < rNodes.GetEndOfInserts());
     dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
     CPPUNIT_ASSERT_EQUAL(nNodes, rNodes.Count());
 }

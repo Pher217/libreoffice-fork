@@ -1862,7 +1862,7 @@ void SwNodes::CopyNodes( const SwNodeRange& rRange,
                 const SwNodeOffset nDistance =
                     pCurrentNode->EndOfSectionIndex() - aRg.aStart.GetIndex();
                 SwSectionNode* pSectNd = static_cast<SwSectionNode*>(pCurrentNode)->
-                                    MakeCopy( rDoc, aInsPos );
+                                    MakeCopy( rDoc, aInsPos, bTableInsDummyNode );
 
                 if (nDistance < nNodeCnt)
                     nNodeCnt -= nDistance;
