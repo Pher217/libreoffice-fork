@@ -48,7 +48,10 @@ using css::uno::UNO_QUERY;
 
 namespace sd
 {
-/// Has the friendship of SdPage that the setters are no substitute for: some change the objects too.
+/** Has the friendship of SdPage that the setters are no substitute for: some change the objects too.
+
+    A new member of SdPage that can be changed over UNO has to be added to State, getState, setState
+    and isSame. Otherwise Undo does not bring it back, or a change of it alone leaves no step. */
 class UndoUnoPage final : public SdUndoAction, public svx::UnoUndoState
 {
 public:
