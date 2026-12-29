@@ -525,6 +525,83 @@ CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testRangeOfFormat)
     CPPUNIT_ASSERT(aExpected == marks());
 }
 
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testArrays)
+{
+    // Given cells of which some are empty, when an array of values or formulas is written into them
+    // over UNO, then Undo empties these again and brings back the others, and Redo writes it again.
+    const auto data = [](const uno::Reference<table::XCellRange>& xCells) {
+        xCells.queryThrow<sheet::XCellRangeData>()->setDataArray(
+            { { uno::Any(u"x"_ustr), uno::Any(7.0) }, { uno::Any(8.0), uno::Any(u"y"_ustr) } });
+    };
+    const auto formulas = [](const uno::Reference<table::XCellRange>& xCells) {
+        xCells.queryThrow<sheet::XCellRangeFormula>()->setFormulaArray(
+            { { u"=1+1"_ustr, u"z"_ustr }, { u"9"_ustr, u"=A5"_ustr } });
+    };
+    const auto cells = [this](const OUString& rRange) {
+        return sheet(1)->getCellRangeByName(rRange);
+    };
+    // Only the first column has values, in five rows, and G1:G2 is one cell.
+    for (const OUString& rRange : { u"D1:E2"_ustr, u"A1:B2"_ustr, u"A5:B6"_ustr, u"G1:H2"_ustr })
+    {
+        for (const auto & [ rKind, rWrite ] :
+             std::vector<std::pair<std::string,
+                                   std::function<void(const uno::Reference<table::XCellRange>&)>>>{
+                 { "data", data }, { "formulas", formulas } })
+        {
+            for (bool bRecord : { false, true })
+            {
+                const std::string aWhat = rKind + " " + std::string(rRange.toUtf8())
+                                          + (bRecord ? ", recorded" : "");
+                createWorkbook(false);
+                cells(u"G1:G2"_ustr).queryThrow<util::XMergeable>()->merge(true);
+                undoManager()->clear();
+                const OString aBefore = saved();
+                if (bRecord)
+                    call([&] { rWrite(cells(rRange)); });
+                else
+                    rWrite(cells(rRange));
+                const OString aAfter = saved();
+                CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                    aWhat, sal_Int32(1), undoManager()->getAllUndoActionTitles().getLength());
+                undoManager()->undo();
+                assertSame(aWhat + ": undo", aBefore, saved());
+                undoManager()->redo();
+                assertSame(aWhat + ": redo", aAfter, saved());
+                undoManager()->undo();
+                assertSame(aWhat + ": second undo", aBefore, saved());
+            }
+        }
+    }
+
+    // A comment goes with the contents, and comes back with them.
+    for (const auto& rWrite : { std::function(data), std::function(formulas) })
+    {
+        createWorkbook(false);
+        auto xComments = sheet(1).queryThrow<sheet::XSheetAnnotationsSupplier>()->getAnnotations();
+        xComments->insertNew({ 1, 1, 1 }, u"Comment"_ustr);
+        undoManager()->clear();
+        rWrite(cells(u"A1:B2"_ustr));
+        CPPUNIT_ASSERT_EQUAL(sal_Int32(0), xComments->getCount());
+        undoManager()->undo();
+        CPPUNIT_ASSERT_EQUAL(sal_Int32(1), xComments->getCount());
+        CPPUNIT_ASSERT_EQUAL(u"Comment"_ustr, uno::Reference<text::XSimpleText>(
+                                                  xComments->getByIndex(0), uno::UNO_QUERY_THROW)
+                                                  ->getString());
+        undoManager()->redo();
+        CPPUNIT_ASSERT_EQUAL(sal_Int32(0), xComments->getCount());
+    }
+
+    // A protected sheet still refuses it.
+    createWorkbook(false);
+    sheet(1).queryThrow<util::XProtectable>()->protect(OUString());
+    undoManager()->clear();
+    const OString aBefore = saved();
+    CPPUNIT_ASSERT_THROW(data(cells(u"D1:E2"_ustr)), uno::RuntimeException);
+    CPPUNIT_ASSERT_THROW(formulas(cells(u"D1:E2"_ustr)), uno::RuntimeException);
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), undoManager()->getAllUndoActionTitles().getLength());
+    assertSame("protected", aBefore, saved());
+}
+
 CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testOtherWorkbookInFront)
 {
     // Given two workbooks, when Undo and Redo run over UNO in the one that is not in front, then
