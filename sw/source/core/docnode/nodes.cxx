@@ -1858,10 +1858,12 @@ void SwNodes::CopyNodes( const SwNodeRange& rRange,
             {
                 // copy of the whole section, so create a new SectionNode
                 SwNodeIndex nStt( aInsPos, -1 );
+                // the copy can have fewer nodes: a table is not copied into a footnote, only its text
+                const SwNodeOffset nDistance =
+                    pCurrentNode->EndOfSectionIndex() - aRg.aStart.GetIndex();
                 SwSectionNode* pSectNd = static_cast<SwSectionNode*>(pCurrentNode)->
                                     MakeCopy( rDoc, aInsPos );
 
-                const SwNodeOffset nDistance = aInsPos.GetIndex() - nStt.GetIndex() - 2;
                 if (nDistance < nNodeCnt)
                     nNodeCnt -= nDistance;
                 else

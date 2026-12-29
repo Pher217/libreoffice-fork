@@ -13,6 +13,7 @@
 #include <com/sun/star/text/TextContentAnchorType.hpp>
 #include <com/sun/star/text/XTextContent.hpp>
 
+#include <comphelper/propertyvalue.hxx>
 #include <comphelper/sequenceashashmap.hxx>
 #include <editeng/lrspitem.hxx>
 #include <sfx2/linkmgr.hxx>
@@ -760,6 +761,58 @@ CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testRedoAllAfterCopyOfTable)
 
     // THEN the text is back:
     CPPUNIT_ASSERT_EQUAL(u"Before"_ustr, getParagraph(1)->getString());
+}
+
+CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testPasteSectionWithTableIntoFootnote)
+{
+    // GIVEN copied text with a section in the middle, which has a table and a line behind it:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"front"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->Insert(u"behind"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->Insert(u"end"_ustr);
+    const SwNodes& rNodes = getSwDoc()->GetNodes();
+    const SwNodeOffset nFirst = rNodes.GetEndOfContent().StartOfSectionIndex() + 1;
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->Down(/*bSelect=*/false);
+    pWrtShell->EndPara(/*bSelect=*/true);
+    dispatchCommand(mxComponent, u".uno:InsertSection"_ustr,
+                    { comphelper::makePropertyValue(u"RegionName"_ustr, u"Mine"_ustr) });
+    CPPUNIT_ASSERT(rNodes[nFirst + 1]->IsSectionNode());
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->Down(/*bSelect=*/false);
+    pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/2,
+                           /*nCols=*/2);
+    CPPUNIT_ASSERT(rNodes[nFirst + 2]->IsTableNode());
+    rNodes[nFirst + 4]->GetTextNode()->InsertText(
+        u"cell"_ustr, SwContentIndex(rNodes[nFirst + 4]->GetTextNode(), 0));
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    dispatchCommand(mxComponent, u".uno:EndOfDocumentSel"_ustr, {});
+    dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+
+    // WHEN it is pasted into a footnote:
+    pWrtShell->SttEndDoc(/*bStt=*/false);
+    pWrtShell->InsertFootnote(OUString());
+    pWrtShell->Insert(u"note"_ustr);
+    const SwNodeOffset nNodes = rNodes.Count();
+    // Without the accompanying fix in place, this test would have crashed here: a footnote cannot
+    // have a table, so only its text is copied, but then the nodes behind the section were copied,
+    // too, up to the end of the nodes array.
+    dispatchCommand(mxComponent, u".uno:Paste"_ustr, {});
+
+    // THEN the text of the table is there, and Undo removes it again:
+    OUString aText;
+    for (SwNodeOffset n(0); n < rNodes.GetEndOfInserts().GetIndex(); ++n)
+    {
+        CPPUNIT_ASSERT(!rNodes[n]->IsTableNode());
+        if (rNodes[n]->IsTextNode())
+            aText += rNodes[n]->GetTextNode()->GetText() + "/";
+    }
+    CPPUNIT_ASSERT_EQUAL(u"notefront/cell////behind/end/"_ustr, aText);
+    dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(nNodes, rNodes.Count());
 }
 
 CPPUNIT_PLUGIN_IMPLEMENT();
