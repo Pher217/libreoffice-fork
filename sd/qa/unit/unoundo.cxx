@@ -709,6 +709,32 @@ CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testSceneInGroup)
     }
 }
 
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testEventsWait)
+{
+    // Given the main lock held here, when another thread reads or sets what a click on a shape
+    // does, then it has to wait: Undo replaces what both of them use.
+    createDeck();
+    auto xEvents = shape(0, 2).queryThrow<document::XEventsSupplier>()->getEvents();
+    const uno::Any aNothing(uno::Sequence<beans::PropertyValue>{
+        comphelper::makePropertyValue(u"EventType"_ustr, u"Presentation"_ustr),
+        comphelper::makePropertyValue(u"ClickAction"_ustr, presentation::ClickAction_NONE) });
+    const std::vector<std::pair<std::string, std::function<void()>>> aUses{
+        { "set", [&] { xEvents->replaceByName(u"OnClick"_ustr, aNothing); } },
+        { "read", [&] { xEvents->getByName(u"OnClick"_ustr); } },
+    };
+    for (const auto & [ rWhat, rUse ] : aUses)
+    {
+        auto aDone = std::async(std::launch::async, rUse);
+        const bool bWaited
+            = aDone.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout;
+        {
+            SolarMutexReleaser aReleaser;
+            aDone.get();
+        }
+        CPPUNIT_ASSERT_MESSAGE(rWhat, bWaited);
+    }
+}
+
 CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testOff)
 {
     // Given nobody has asked for it, or no undo context is open, when an object is changed over

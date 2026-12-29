@@ -1177,6 +1177,8 @@ static void clearEventsInAnimationInfo( SdAnimationInfo* pInfo )
 // XNameReplace
 void SAL_CALL SdUnoEventsAccess::replaceByName( const OUString& aName, const uno::Any& aElement )
 {
+    SolarMutexGuard aGuard;
+
     if( mpShape == nullptr || aName != gaStrOnClick )
         throw container::NoSuchElementException();
 
@@ -1441,6 +1443,8 @@ void SAL_CALL SdUnoEventsAccess::replaceByName( const OUString& aName, const uno
 // XNameAccess
 uno::Any SAL_CALL SdUnoEventsAccess::getByName( const OUString& aName )
 {
+    SolarMutexGuard aGuard;
+
     if( mpShape == nullptr || aName != gaStrOnClick )
         throw container::NoSuchElementException();
 
