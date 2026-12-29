@@ -1964,6 +1964,9 @@ void SdrModel::MasterPageListChanged()
 
 void SdrModel::SetSdrUndoManager( SfxUndoManager* pUndoManager )
 {
+    // It refers to the undo manager.
+    if (pUndoManager != mpImpl->mpUndoManager)
+        mpImpl->mpUnoUndoRecorder.reset();
     mpImpl->mpUndoManager = pUndoManager;
 }
 

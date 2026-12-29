@@ -982,6 +982,25 @@ CPPUNIT_TEST_FIXTURE(SvdrawTest, testUnoUndoThrows)
     CPPUNIT_ASSERT_EQUAL(static_cast<SdrObjUserCall*>(&aUserCall), pObject->GetUserCall());
     pObject->SetUserCall(nullptr);
 }
+
+CPPUNIT_TEST_FIXTURE(SvdrawTest, testUnoUndoManagerGone)
+{
+    // Given a recorder of changes over UNO, which uses the undo manager of the model, when the
+    // model gets another one or none, then the recorder goes too.
+    SdrModel aModel(nullptr, nullptr, true);
+    {
+        SfxUndoManager aManager;
+        aModel.SetSdrUndoManager(&aManager);
+        svx::UnoUndoRecorder::set(aModel, true, [&] {
+            return std::make_unique<svx::UnoUndoRecorder>(aModel, aManager);
+        });
+        CPPUNIT_ASSERT(aModel.GetUnoUndoRecorder());
+        aModel.SetSdrUndoManager(&aManager);
+        CPPUNIT_ASSERT(aModel.GetUnoUndoRecorder());
+        aModel.SetSdrUndoManager(nullptr);
+    }
+    CPPUNIT_ASSERT(!aModel.GetUnoUndoRecorder());
+}
 }
 
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */
