@@ -233,9 +233,7 @@ sw/source/core/txtnode/atrftn.cxx
 # Writer: UNO objects that a remote client releases left the list of listeners without the
 # SolarMutex. The tests are in unocore.cxx above.
 sw/inc/unoredline.hxx
-sw/source/core/access/accframebase.cxx
 sw/source/core/access/acctable.cxx
-sw/source/core/unocore/unochart.cxx
 sw/source/core/unocore/unoframe.cxx
 sw/source/core/unocore/unoredline.cxx
 sw/source/core/unocore/unoredlines.cxx
