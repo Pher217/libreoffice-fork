@@ -1168,6 +1168,8 @@ static bool lcl_PutDataArray( ScDocShell& rDocShell, const ScRange& rRange,
     {
         ScMarkData aDestMark(rDoc.GetSheetLimits());
         aDestMark.SelectOneTable( nTab );
+        // Undo empties the marked cells before it brings the old contents back.
+        aDestMark.SetMarkArea( rRange );
         rDocShell.GetUndoManager()->AddUndoAction(
             std::make_unique<ScUndoPaste>(
                 rDocShell, ScRange(nStartCol, nStartRow, nTab, nEndCol, nEndRow, nTab),
@@ -1265,6 +1267,8 @@ static bool lcl_PutFormulaArray( ScDocShell& rDocShell, const ScRange& rRange,
     {
         ScMarkData aDestMark(rDoc.GetSheetLimits());
         aDestMark.SelectOneTable( nTab );
+        // Undo empties the marked cells before it brings the old contents back.
+        aDestMark.SetMarkArea( rRange );
         rDocShell.GetUndoManager()->AddUndoAction(
             std::make_unique<ScUndoPaste>( rDocShell,
                 ScRange(nStartCol, nStartRow, nTab, nEndCol, nEndRow, nTab), aDestMark,

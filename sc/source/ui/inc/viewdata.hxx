@@ -447,6 +447,23 @@ public:
     ScPositionHelper* GetLOKWidthHelper(SCTAB nTabIndex);
     ScPositionHelper* GetLOKHeightHelper(SCTAB nTabIndex);
 
+    /// How a sheet is split or frozen, and how far its panes are scrolled.
+    struct Panes
+    {
+        ScSplitMode meModeX = SC_SPLIT_NONE;
+        ScSplitMode meModeY = SC_SPLIT_NONE;
+        ScSplitPos meActive = SC_SPLIT_BOTTOMLEFT;
+        tools::Long mnSplitX = 0;
+        tools::Long mnSplitY = 0;
+        SCCOL mnFixX = 0;
+        SCROW mnFixY = 0;
+        SCCOL mnPosX[2] = {};
+        SCROW mnPosY[2] = {};
+    };
+    /// These need not be of the sheet in front. Setting them does not tell the view.
+    Panes           GetPanes( SCTAB nTab ) const;
+    void            SetPanes( SCTAB nTab, const Panes& rPanes );
+
     ScSplitMode     GetHSplitMode() const                   { return pThisTab->eHSplitMode; }
     ScSplitMode     GetVSplitMode() const                   { return pThisTab->eVSplitMode; }
     tools::Long            GetHSplitPos() const                    { return pThisTab->nHSplitPos; }

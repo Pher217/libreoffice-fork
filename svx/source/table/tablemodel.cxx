@@ -40,6 +40,7 @@
 #include "tableundo.hxx"
 #include <o3tl/safeint.hxx>
 #include <svx/svdotable.hxx>
+#include <svx/unoundo.hxx>
 #include <svx/svdmodel.hxx>
 #include <svx/strings.hrc>
 #include <svx/dialmgr.hxx>
@@ -521,6 +522,15 @@ void TableModel::disposing(std::unique_lock<std::mutex>& rGuard)
 
 
 // XBroadcaster
+
+
+void TableModel::RecordUnoChange()
+{
+    if (!mpTableObj)
+        return;
+    if (auto pRecorder = svx::UnoUndoRecorder::get(mpTableObj->getSdrModelFromSdrObject()))
+        pRecorder->tableChanges(*mpTableObj);
+}
 
 
 void TableModel::lockBroadcasts()

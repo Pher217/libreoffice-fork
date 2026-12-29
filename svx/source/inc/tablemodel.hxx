@@ -135,6 +135,9 @@ public:
     virtual css::uno::Any SAL_CALL getFastPropertyValue( ::sal_Int32 nHandle ) override;
 
     // XBroadcaster
+    /// Saves the state of the table, if changes over UNO are to be undone.
+    void RecordUnoChange();
+
     virtual void SAL_CALL lockBroadcasts() override;
     virtual void SAL_CALL unlockBroadcasts() override;
 

@@ -31,6 +31,7 @@
 #include <svx/svdtrans.hxx>
 #include <svx/svdorect.hxx>
 #include <svx/unopage.hxx>
+#include <svx/unoundo.hxx>
 #include <svx/svdview.hxx>
 #include <svx/xlineit0.hxx>
 #include <svx/xlnstwit.hxx>
@@ -38,6 +39,7 @@
 #include <comphelper/propertyvalue.hxx>
 #include <sfx2/viewsh.hxx>
 #include <svl/itempool.hxx>
+#include <svl/undo.hxx>
 #include <svx/svdomedia.hxx>
 #include <vcl/filter/PDFiumLibrary.hxx>
 #include <comphelper/sequenceashashmap.hxx>
@@ -941,6 +943,95 @@ CPPUNIT_TEST_FIXTURE(SvdrawTest, testVisualSignResize)
     CPPUNIT_ASSERT_LESS(static_cast<sal_Int32>(10000), xShape->getSize().Width);
     CPPUNIT_ASSERT_LESS(static_cast<sal_Int32>(10000), xShape->getSize().Height);
 #endif
+}
+
+CPPUNIT_TEST_FIXTURE(SvdrawTest, testUnoUndoThrows)
+{
+    // Given an object whose application fails to restore what it keeps, when the undo action for
+    // changes over UNO runs, then the page or sheet still hears of the object afterwards.
+    struct Extra final : public svx::UnoUndoExtra
+    {
+        void restore(SdrObject&) const override { throw uno::RuntimeException(); }
+        bool isEqual(const svx::UnoUndoExtra&) const override { return true; }
+    };
+    struct Model final : public SdrModel
+    {
+        Model()
+            : SdrModel(nullptr, nullptr, true)
+        {
+        }
+        std::unique_ptr<svx::UnoUndoExtra> CreateUnoUndoExtra(SdrObject&) const override
+        {
+            return std::make_unique<Extra>();
+        }
+    };
+    struct UserCall final : public SdrObjUserCall
+    {
+    } aUserCall;
+
+    Model aModel;
+    rtl::Reference<SdrPage> pPage(new SdrPage(aModel, false));
+    aModel.InsertPage(pPage.get(), 0);
+    rtl::Reference<SdrRectObj> pObject
+        = new SdrRectObj(aModel, tools::Rectangle(Point(), Size(100, 100)));
+    pPage->NbcInsertObject(pObject.get());
+    pObject->SetUserCall(&aUserCall);
+
+    svx::SdrUndoUnoObject aUndo(*pObject);
+    CPPUNIT_ASSERT_THROW(aUndo.Undo(), uno::RuntimeException);
+    CPPUNIT_ASSERT_EQUAL(static_cast<SdrObjUserCall*>(&aUserCall), pObject->GetUserCall());
+    pObject->SetUserCall(nullptr);
+}
+
+CPPUNIT_TEST_FIXTURE(SvdrawTest, testUnoUndoManagerGone)
+{
+    // Given a recorder of changes over UNO, which uses the undo manager of the model, when the
+    // model gets another one or none, then the recorder goes too.
+    SdrModel aModel(nullptr, nullptr, true);
+    {
+        SfxUndoManager aManager;
+        aModel.SetSdrUndoManager(&aManager);
+        svx::UnoUndoRecorder::set(aModel, true, [&] {
+            return std::make_unique<svx::UnoUndoRecorder>(aModel, aManager);
+        });
+        CPPUNIT_ASSERT(aModel.GetUnoUndoRecorder());
+        aModel.SetSdrUndoManager(&aManager);
+        CPPUNIT_ASSERT(aModel.GetUnoUndoRecorder());
+        aModel.SetSdrUndoManager(nullptr);
+    }
+    CPPUNIT_ASSERT(!aModel.GetUnoUndoRecorder());
+}
+
+CPPUNIT_TEST_FIXTURE(SvdrawTest, testUnoUndoOfDeletedPage)
+{
+    // Given a step of changes over UNO that puts an object into a page and deletes that page, then
+    // the step has these two actions, and none that would show the page while it is not there.
+    SdrModel aModel(nullptr, nullptr, true);
+    SfxUndoManager aManager;
+    aModel.SetSdrUndoManager(&aManager);
+    for (sal_uInt16 i = 0; i < 2; ++i)
+        aModel.InsertPage(rtl::Reference<SdrPage>(new SdrPage(aModel, false)).get(), i);
+    const auto record = [&](bool bRecord) {
+        svx::UnoUndoRecorder::set(aModel, bRecord, [&] {
+            return std::make_unique<svx::UnoUndoRecorder>(aModel, aManager);
+        });
+    };
+
+    aManager.EnterListAction(u"x"_ustr, OUString(), 0, ViewShellId(-1));
+    record(true);
+    rtl::Reference<SdrPage> pPage = aModel.GetPage(1);
+    rtl::Reference<SdrRectObj> pObject
+        = new SdrRectObj(aModel, tools::Rectangle(Point(), Size(100, 100)));
+    pPage->NbcInsertObject(pObject.get());
+    svx::UnoUndoRecorder::get(aModel)->objectInserted(*pObject);
+    aModel.AddUndo(aModel.GetSdrUndoFactory().CreateUndoDeletePage(*pPage));
+    aModel.RemovePage(1);
+    record(false);
+    CPPUNIT_ASSERT_EQUAL(size_t(2), aManager.GetUndoActionCount());
+    aManager.LeaveListAction();
+
+    aManager.Clear();
+    aModel.SetSdrUndoManager(nullptr);
 }
 }
 

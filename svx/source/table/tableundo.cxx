@@ -122,7 +122,23 @@ void CellUndo::setDataToCell( const Data& rData )
     }
 }
 
-void CellUndo::getDataFromCell( Data& rData )
+bool CellUndo::isCurrent() const
+{
+    if( !mxCell.is() || !maUndoData.mxProperties )
+        return false;
+
+    Data aNow;
+    getDataFromCell( aNow );
+    return aNow.mxProperties
+        && aNow.mxProperties->GetObjectItemSet() == maUndoData.mxProperties->GetObjectItemSet()
+        && aNow.mxProperties->GetStyleSheet() == maUndoData.mxProperties->GetStyleSheet()
+        && aNow.mpOutlinerParaObject == maUndoData.mpOutlinerParaObject
+        && aNow.msFormula == maUndoData.msFormula && aNow.mfValue == maUndoData.mfValue
+        && aNow.mnError == maUndoData.mnError && aNow.mbMerged == maUndoData.mbMerged
+        && aNow.mnRowSpan == maUndoData.mnRowSpan && aNow.mnColSpan == maUndoData.mnColSpan;
+}
+
+void CellUndo::getDataFromCell( Data& rData ) const
 {
     if( !(mxObjRef.get().is() && mxCell.is()) )
         return;
@@ -498,7 +514,14 @@ void TableStyleUndo::setData( const Data& rData )
     }
 }
 
-void TableStyleUndo::getData( Data& rData )
+bool TableStyleUndo::isCurrent() const
+{
+    Data aNow;
+    getData( aNow );
+    return aNow.mxTableStyle == maUndoData.mxTableStyle && aNow.maSettings == maUndoData.maSettings;
+}
+
+void TableStyleUndo::getData( Data& rData ) const
 {
     rtl::Reference<SdrTableObj> pTableObj = mxObjRef.get();
     if( pTableObj )

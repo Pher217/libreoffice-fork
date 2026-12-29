@@ -34,6 +34,7 @@
 #include <vcl/stdtext.hxx>
 #include <vcl/svapp.hxx>
 #include <svx/svdocapt.hxx>
+#include <svx/unoundo.hxx>
 #include <sal/log.hxx>
 #include <unotools/charclass.hxx>
 #include <osl/diagnose.h>
@@ -75,6 +76,7 @@
 #include <undocell.hxx>
 #include <undodraw.hxx>
 #include <undotab.hxx>
+#include <undouno.hxx>
 #include <sizedev.hxx>
 #include <scmod.hxx>
 #include <inputhdl.hxx>
@@ -1430,6 +1432,10 @@ void ScDocFunc::ReplaceNote( const ScAddress& rPos, const OUString& rNoteText, c
 
             // rescue note data for undo
             aNewData = pNewNote->GetNoteData();
+
+            // A caption made from a string has no drawing undo action: its empty box would stay.
+            if (pUndoMgr && aNewData.mxCaption && svx::UnoUndoRecorder::get(*pDrawLayer))
+                pDrawLayer->AddCalcUndo(std::make_unique<SdrUndoNewObj>(*aNewData.mxCaption));
         }
 
         // create the undo action
@@ -3422,6 +3428,8 @@ bool ScDocFunc::DeleteTable( SCTAB nTab, bool bRecord )
         pUndoDoc->AddUndoTab( 0, nCount-1 );                    // all sheets for references
 
         rDoc.CopyToDocument(0,0,nTab, rDoc.MaxCol(),rDoc.MaxRow(),nTab, InsertDeleteFlags::ALL,false, *pUndoDoc );
+        if (rDoc.GetDrawLayer() && svx::UnoUndoRecorder::get(*rDoc.GetDrawLayer()))
+            sc::unoundo::sheetGoes(rDocShell, nTab, *pUndoDoc);
         OUString aOldName;
         rDoc.GetName( nTab, aOldName );
         pUndoDoc->RenameTab( nTab, aOldName );

@@ -205,6 +205,7 @@ $(eval $(call gb_Library_add_exception_objects,sd,\
 	sd/source/core/undo/undofactory \
 	sd/source/core/undo/undomanager \
 	sd/source/core/undo/undoobjects \
+	sd/source/core/undo/undounostate \
 	sd/source/core/undoanim \
 	sd/source/filter/cgm/sdcgmfilter \
     sd/source/filter/eppt/eppt \

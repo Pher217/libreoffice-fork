@@ -117,6 +117,7 @@ public:
     virtual rtl::Reference<SdrPage> AllocPage(bool bMasterPage) override;
     virtual SdrModel* AllocModel() const override;
     virtual void    SetChanged( bool bFlg = true ) override;
+    virtual std::unique_ptr<svx::UnoUndoExtra> CreateUnoUndoExtra( SdrObject& rObject ) const override;
 
     void            CreateDefaultStyles();
     bool            HasObjects() const;

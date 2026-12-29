@@ -102,6 +102,7 @@
 #include <docoptio.hxx>
 #include <docsh.hxx>
 #include <docuno.hxx>
+#include <undouno.hxx>
 #include <drwlayer.hxx>
 #include <forbiuno.hxx>
 #include <formulagroup.hxx>
@@ -193,6 +194,7 @@ static std::span<const SfxItemPropertyMapEntry> lcl_GetDocOptPropertyMap()
         { SC_UNO_ALLOWLINKUPDATE,         0, cppu::UnoType<bool>::get(),                                             beans::PropertyAttribute::READONLY, 0},
         { SC_UNO_ISLOADED,                0, cppu::UnoType<bool>::get(),                                             0, 0},
         { SC_UNO_ISUNDOENABLED,           0, cppu::UnoType<bool>::get(),                                             0, 0},
+        { u"RecordUnoUndo"_ustr,          0, cppu::UnoType<bool>::get(), beans::PropertyAttribute::TRANSIENT, 0},
         { SC_UNO_RECORDCHANGES,           0, cppu::UnoType<bool>::get(),                                             0, 0},
         { SC_UNO_ISRECORDCHANGESPROTECTED,0, cppu::UnoType<bool>::get(),            beans::PropertyAttribute::READONLY, 0},
         { SC_UNO_ISADJUSTHEIGHTENABLED,   0, cppu::UnoType<bool>::get(),                                             0, 0},
@@ -3220,6 +3222,8 @@ void SAL_CALL ScModelObj::setPropertyValue(
             rDoc.SetLanguage( eLatin, eCjk, eCtl );
         }
     }
+    else if (aPropertyName == u"RecordUnoUndo")
+        sc::unoundo::setRecording(*pDocShell, ScUnoHelpFunctions::GetBoolFromAny(aValue));
     else if ( aPropertyName == SC_UNO_APPLYFMDES )
     {
         //  model is created if not there
@@ -3401,6 +3405,8 @@ uno::Any SAL_CALL ScModelObj::getPropertyValue( const OUString& aPropertyName )
         {
             aRet <<= uno::Reference<container::XNameAccess>(new ScSheetLinksObj( pDocShell ));
         }
+        else if (aPropertyName == u"RecordUnoUndo")
+            aRet <<= sc::unoundo::isRecording(*pDocShell);
         else if ( aPropertyName == SC_UNO_APPLYFMDES )
         {
             // default for no model is TRUE

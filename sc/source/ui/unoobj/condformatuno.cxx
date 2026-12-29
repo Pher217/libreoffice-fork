@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <memory>
 #include <condformatuno.hxx>
+#include <undouno.hxx>
 
 #include <document.hxx>
 #include <conditio.hxx>
@@ -357,13 +358,25 @@ sal_Int32 ScCondFormatsObj::createByRange(const uno::Reference< sheet::XSheetCel
 
     auto pNewFormat = std::make_unique<ScConditionalFormat>(0, mpDocShell->GetDocument());
     pNewFormat->SetRange(aCoreRange);
-    return mpDocShell->GetDocument().AddCondFormat(std::move(pNewFormat), nTab);
+    sc::unoundo::condFormatsChange(*mpDocShell, nTab);
+    ScDocument& rDoc = mpDocShell->GetDocument();
+    const sal_uInt32 nKey = rDoc.AddCondFormat(std::move(pNewFormat), nTab);
+    // Undo and Redo tell the cells of their format, so it has to begin that way too.
+    if (sc::unoundo::isRecording(*mpDocShell))
+        rDoc.AddCondFormatData(aCoreRange, nTab, nKey);
+    return nKey;
 }
 
 void ScCondFormatsObj::removeByID(const sal_Int32 nID)
 {
     SolarMutexGuard aGuard;
     ScConditionalFormatList* pFormatList = getCoreObject();
+    sc::unoundo::condFormatsChange(*mpDocShell, mnTab);
+    if (sc::unoundo::isRecording(*mpDocShell))
+    {
+        if (const ScConditionalFormat* pFormat = pFormatList->GetFormat(nID))
+            mpDocShell->GetDocument().RemoveCondFormatData(pFormat->GetRange(), mnTab, nID);
+    }
     pFormatList->erase(nID);
 }
 
@@ -463,6 +476,13 @@ ScDocShell* ScCondFormatObj::getDocShell()
     return mpDocShell;
 }
 
+void ScCondFormatObj::recordUnoChange()
+{
+    const ScRangeList& rRange = getCoreObject()->GetRange();
+    if (!rRange.empty())
+        sc::unoundo::condFormatsChange(*mpDocShell, rRange[0].aStart.Tab());
+}
+
 void ScCondFormatObj::createEntry(const sal_Int32 nType, const sal_Int32 nPos)
 {
     SolarMutexGuard aGuard;
@@ -498,6 +518,7 @@ void ScCondFormatObj::createEntry(const sal_Int32 nType, const sal_Int32 nPos)
             throw lang::IllegalArgumentException();
     }
 
+    recordUnoChange();
     pFormat->AddEntry(pNewEntry);
 }
 
@@ -507,6 +528,7 @@ void ScCondFormatObj::removeByIndex(const sal_Int32 nIndex)
     if (getCoreObject()->size() >= o3tl::make_unsigned(nIndex))
         throw lang::IllegalArgumentException();
 
+    recordUnoChange();
     getCoreObject()->RemoveEntry(nIndex);
 }
 
@@ -580,7 +602,18 @@ void SAL_CALL ScCondFormatObj::setPropertyValue(
                     ScUnoConversion::FillScRange(aRange, rRange);
                     aTargetRange.Join(aRange);
                 }
+                recordUnoChange();
+                // Like above, the cells have to know what Undo and Redo will tell them.
+                const bool bRecording = sc::unoundo::isRecording(*mpDocShell);
+                const ScRangeList aOldRange = pFormat->GetRange();
+                ScDocument& rDoc = mpDocShell->GetDocument();
+                if (bRecording && !aOldRange.empty())
+                    rDoc.RemoveCondFormatData(aOldRange, aOldRange[0].aStart.Tab(),
+                                              pFormat->GetKey());
                 pFormat->SetRange(aTargetRange);
+                if (bRecording && !aTargetRange.empty())
+                    rDoc.AddCondFormatData(aTargetRange, aTargetRange[0].aStart.Tab(),
+                                           pFormat->GetKey());
             }
         }
         break;
@@ -694,6 +727,7 @@ void SAL_CALL ScConditionEntryObj::setPropertyValue(
                         const OUString& aPropertyName, const uno::Any& aValue )
 {
     SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
 
     const SfxItemPropertyMap& rPropertyMap = maPropSet.getPropertyMap();     // from derived class
     const SfxItemPropertyMapEntry* pEntry = rPropertyMap.getByName( aPropertyName );
@@ -901,6 +935,7 @@ void SAL_CALL ScColorScaleFormatObj::setPropertyValue(
                         const OUString& aPropertyName, const uno::Any& aValue )
 {
     SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
 
     const SfxItemPropertyMap& rPropertyMap = maPropSet.getPropertyMap();     // from derived class
     const SfxItemPropertyMapEntry* pEntry = rPropertyMap.getByName( aPropertyName );
@@ -1015,6 +1050,8 @@ sal_Int32 ScColorScaleEntryObj::getColor()
 
 void ScColorScaleEntryObj::setColor(sal_Int32 aColor)
 {
+    SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
     getCoreObject()->SetColor(Color(ColorTransparency, aColor));
 }
 
@@ -1034,6 +1071,8 @@ sal_Int32 ScColorScaleEntryObj::getType()
 
 void ScColorScaleEntryObj::setType(sal_Int32 nType)
 {
+    SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
     ScColorScaleEntry* pEntry = getCoreObject();
     for (ColorScaleEntryTypeApiMap const & rEntry : aColorScaleEntryTypeMap)
     {
@@ -1063,6 +1102,8 @@ OUString ScColorScaleEntryObj::getFormula()
 
 void ScColorScaleEntryObj::setFormula(const OUString& rFormula)
 {
+    SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
     ScColorScaleEntry* pEntry = getCoreObject();
     switch (pEntry->GetType())
     {
@@ -1152,6 +1193,7 @@ void SAL_CALL ScDataBarFormatObj::setPropertyValue(
                         const OUString& aPropertyName, const uno::Any& aValue )
 {
     SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
 
     const SfxItemPropertyMap& rPropertyMap = maPropSet.getPropertyMap();     // from derived class
     const SfxItemPropertyMapEntry* pEntry = rPropertyMap.getByName( aPropertyName );
@@ -1410,6 +1452,8 @@ sal_Int32 ScDataBarEntryObj::getType()
 
 void ScDataBarEntryObj::setType(sal_Int32 nType)
 {
+    SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
     ScColorScaleEntry* pEntry = getCoreObject();
     for (DataBarEntryTypeApiMap const & rEntry : aDataBarEntryTypeMap)
     {
@@ -1439,6 +1483,8 @@ OUString ScDataBarEntryObj::getFormula()
 
 void ScDataBarEntryObj::setFormula(const OUString& rFormula)
 {
+    SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
     ScColorScaleEntry* pEntry = getCoreObject();
     switch (pEntry->GetType())
     {
@@ -1529,6 +1575,7 @@ void SAL_CALL ScIconSetFormatObj::setPropertyValue(
                         const OUString& aPropertyName, const uno::Any& aValue )
 {
     SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
 
     const SfxItemPropertyMap& rPropertyMap = maPropSet.getPropertyMap();     // from derived class
     const SfxItemPropertyMapEntry* pEntry = rPropertyMap.getByName( aPropertyName );
@@ -1711,6 +1758,8 @@ sal_Int32 ScIconSetEntryObj::getType()
 
 void ScIconSetEntryObj::setType(sal_Int32 nType)
 {
+    SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
     // first entry is always MIN
     if (mnPos == 0)
         return;
@@ -1744,6 +1793,8 @@ OUString ScIconSetEntryObj::getFormula()
 
 void ScIconSetEntryObj::setFormula(const OUString& rFormula)
 {
+    SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
     ScColorScaleEntry* pEntry = getCoreObject();
     switch (pEntry->GetType())
     {
@@ -1795,6 +1846,7 @@ void SAL_CALL ScCondDateFormatObj::setPropertyValue(
                         const OUString& aPropertyName, const uno::Any& aValue )
 {
     SolarMutexGuard aGuard;
+    mxParent->recordUnoChange();
 
     const SfxItemPropertyMap& rPropertyMap = maPropSet.getPropertyMap();     // from derived class
     const SfxItemPropertyMapEntry* pEntry = rPropertyMap.getByName( aPropertyName );

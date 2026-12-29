@@ -49,6 +49,7 @@
 #include <svx/unopage.hxx>
 #include <svx/unoshape.hxx>
 #include <svx/unoshtxt.hxx>
+#include <svx/unoundo.hxx>
 #include <svx/svdpage.hxx>
 #include <svx/unoshprp.hxx>
 #include <svx/svdograf.hxx>
@@ -1030,12 +1031,22 @@ awt::Point SAL_CALL SvxShape::getPosition()
 }
 
 
+void SvxShape::RecordUnoChange()
+{
+    SdrObject* pObject = GetSdrObject();
+    if (!pObject)
+        return;
+    if (auto pRecorder = svx::UnoUndoRecorder::get(pObject->getSdrModelFromSdrObject()))
+        pRecorder->objectChanges(*pObject);
+}
+
 void SAL_CALL SvxShape::setPosition( const awt::Point& Position )
 {
     ::SolarMutexGuard aGuard;
 
     if(HasSdrObject())
     {
+        RecordUnoChange();
         // do NOT move 3D objects, this would change the homogen
         // transformation matrix
         if(dynamic_cast<const E3dCompoundObject* >(GetSdrObject()) == nullptr)
@@ -1082,6 +1093,7 @@ void SAL_CALL SvxShape::setSize( const awt::Size& rSize )
 
     if(HasSdrObject())
     {
+        RecordUnoChange();
         tools::Rectangle aRect( svx_getLogicRectHack(GetSdrObject()) );
         Size aLocalSize( rSize.Width, rSize.Height );
         ForceMetricToItemPoolMetric(aLocalSize);
@@ -1528,6 +1540,7 @@ void SvxShape::_setPropertyValue( const OUString& rPropertyName, const uno::Any&
             "Readonly property can't be set: " + rPropertyName,
             uno::Reference<drawing::XShape>(this));
 
+    RecordUnoChange();
     GetSdrObject()->getSdrModelFromSdrObject().SetChanged();
 
     if (setPropertyValueImpl(rPropertyName, pMap, rVal))
@@ -2079,7 +2092,14 @@ bool SvxShape::setPropertyValueImpl( const OUString&, const SfxItemPropertyMapEn
         {
             SdrObjList* pObjList = pSdrObject->getParentSdrObjListFromSdrObject();
             if( pObjList )
+            {
+                const sal_uInt32 nOldOrdNum = pSdrObject->GetOrdNum();
                 pObjList->SetExistingObjectOrdNum( pSdrObject.get(), static_cast<size_t>(nNewOrdNum) );
+                SdrModel& rModel = pSdrObject->getSdrModelFromSdrObject();
+                if (svx::UnoUndoRecorder::get(rModel) && pSdrObject->GetOrdNum() != nOldOrdNum)
+                    rModel.AddUndo(rModel.GetSdrUndoFactory().CreateUndoObjectOrdNum(
+                        *pSdrObject, nOldOrdNum, pSdrObject->GetOrdNum()));
+            }
             return true;
         }
         break;
@@ -3061,6 +3081,7 @@ void SvxShape::_setPropertyToDefault( const OUString& PropertyName )
     if( !HasSdrObject() || pProperty == nullptr )
         throw beans::UnknownPropertyException( PropertyName, getXWeak());
 
+    RecordUnoChange();
     if( !setPropertyToDefaultImpl( pProperty ) )
     {
         GetSdrObject()->ClearMergedItem( pProperty->nWID );
@@ -3115,6 +3136,7 @@ void SvxShape::setAllPropertiesToDefault()
     SdrObject* pSdrObj = GetSdrObject();
     if( !pSdrObj )
         throw lang::DisposedException();
+    RecordUnoChange();
     pSdrObj->ClearMergedItem(); // nWhich == 0 => all
 
     const SdrObjKind nObjId = pSdrObj->GetObjIdentifier();
@@ -3850,6 +3872,15 @@ void SvxShapeText::Create( SdrObject* pNewObj, SvxDrawPage* pNewPage )
     if( pNewObj && (nullptr == GetEditSource()))
         SetEditSource( new SvxTextEditSource( pNewObj, nullptr ) );
     SvxShape::Create( pNewObj, pNewPage );
+}
+
+void SvxShapeText::RenewText()
+{
+    if (!HasSdrObject())
+        return;
+    if (SvxEditSource* pSource = GetEditSource())
+        pSource->removeRange(this);
+    SetEditSource(new SvxTextEditSource(GetSdrObject(), nullptr));
 }
 
 // XInterface

@@ -44,6 +44,7 @@
 #include <editeng/unoprnms.hxx>
 #include <svx/unoshape.hxx>
 #include <svx/unopage.hxx>
+#include <svx/unoundo.hxx>
 #include <svx/svdobj.hxx>
 #include <svx/svdpage.hxx>
 #include <svx/svdmodel.hxx>
@@ -210,10 +211,18 @@ void SvxShapeGroup::addShape( SvxShape& rShape, size_t nPos )
     if( pSdrShape == nullptr )
         pSdrShape = xPage->CreateSdrObject_( &rShape );
 
+    svx::UnoUndoRecorder* pRecorder
+        = svx::UnoUndoRecorder::get(pSdrObject->getSdrModelFromSdrObject());
     if( pSdrShape->IsInserted() )
+    {
+        if (pRecorder)
+            pRecorder->objectRemoved(*pSdrShape);
         pSdrShape->getParentSdrObjListFromSdrObject()->RemoveObject( pSdrShape->GetOrdNum() );
+    }
 
     pSdrObject->GetSubList()->InsertObject(pSdrShape.get(), nPos);
+    if (pRecorder && pSdrObject->IsInserted())
+        pRecorder->objectInserted(*pSdrShape);
     // TTTT Was created using mpModel in CreateSdrObject_ above
     // TTTT may be good to add an assertion here for the future
     // pSdrShape->SetModel(GetSdrObject()->GetModel());
@@ -278,6 +287,8 @@ void SAL_CALL SvxShapeGroup::remove( const uno::Reference< drawing::XShape >& xS
                 }
             });
 
+        if (auto pRecorder = svx::UnoUndoRecorder::get(pSdrShape->getSdrModelFromSdrObject()))
+            pRecorder->objectRemoved(*pSdrShape);
         rList.NbcRemoveObject( nObjNum );
     }
     else
@@ -430,6 +441,7 @@ void SAL_CALL SvxShapeConnector::setSize( const awt::Size& rSize )
 void SAL_CALL SvxShapeConnector::connectStart( const uno::Reference< drawing::XConnectableShape >& xShape, drawing::ConnectionType )
 {
     ::SolarMutexGuard aGuard;
+    RecordUnoChange();
 
     Reference< drawing::XShape > xRef( xShape, UNO_QUERY );
     SdrObject* pSdrObject = SdrObject::getSdrObjectFromXShape( xRef );
@@ -444,6 +456,7 @@ void SAL_CALL SvxShapeConnector::connectStart( const uno::Reference< drawing::XC
 void SAL_CALL SvxShapeConnector::connectEnd( const uno::Reference< drawing::XConnectableShape >& xShape, drawing::ConnectionType  )
 {
     ::SolarMutexGuard aGuard;
+    RecordUnoChange();
 
     Reference< drawing::XShape > xRef( xShape, UNO_QUERY );
     SdrObject* pSdrObject = SdrObject::getSdrObjectFromXShape( xRef );
@@ -458,6 +471,7 @@ void SAL_CALL SvxShapeConnector::connectEnd( const uno::Reference< drawing::XCon
 void SAL_CALL SvxShapeConnector::disconnectBegin( const uno::Reference< drawing::XConnectableShape >&  )
 {
     ::SolarMutexGuard aGuard;
+    RecordUnoChange();
 
     if(HasSdrObject())
         GetSdrObject()->DisconnectFromNode( true );
@@ -469,6 +483,7 @@ void SAL_CALL SvxShapeConnector::disconnectBegin( const uno::Reference< drawing:
 void SAL_CALL SvxShapeConnector::disconnectEnd( const uno::Reference< drawing::XConnectableShape >& )
 {
     ::SolarMutexGuard aGuard;
+    RecordUnoChange();
 
     if(HasSdrObject())
         GetSdrObject()->DisconnectFromNode( false );

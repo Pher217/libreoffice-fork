@@ -53,6 +53,7 @@
 #include <cell.hxx>
 #include <svx/unoshprp.hxx>
 #include <svx/unoshape.hxx>
+#include <svx/unoundo.hxx>
 #include <editeng/editobj.hxx>
 #include <editeng/borderline.hxx>
 #include <editeng/boxitem.hxx>
@@ -775,6 +776,22 @@ void Cell::SetOutlinerParaObject( std::optional<OutlinerParaObject> pTextObject 
 }
 
 
+void Cell::RecordUnoChange()
+{
+    SdrObject& rObj = GetObject();
+    if (auto pRecorder = svx::UnoUndoRecorder::get(rObj.getSdrModelFromSdrObject()))
+        pRecorder->textChanges(rObj, *this);
+}
+
+
+void Cell::RenewText()
+{
+    if (SvxEditSource* pSource = GetEditSource())
+        pSource->removeRange(this);
+    SetEditSource(new SvxTextEditSource(&GetObject(), this));
+}
+
+
 void Cell::AddUndo()
 {
     SdrObject& rObj = GetObject();
@@ -979,6 +996,8 @@ void SAL_CALL Cell::setPropertyValue( const OUString& rPropertyName, const Any& 
     if(mpProperties == nullptr)
         throw DisposedException();
 
+    RecordUnoChange();
+
     SfxItemSet aSet(GetObject().getSdrModelFromSdrObject().GetItemPool());
 
     setPropertyValueImpl(rPropertyName, rValue, aSet);
@@ -1088,6 +1107,13 @@ void Cell::setPropertyValueImpl( const OUString& rPropertyName, const Any& rValu
     }
     default:
     {
+        if (pMap->nWID >= OWN_ATTR_VALUE_START && pMap->nWID <= OWN_ATTR_VALUE_END)
+        {
+            // Not an item of its own, like the numbering of a single paragraph.
+            SvxUnoTextRangeBase::SetPropertyValueHelper( pMap, rValue, rSet );
+            return;
+        }
+
         // Sometimes we have multiple property names (like FillColor and FillComplexColor)
         // that map to the same item, so when setting multiple properties at the same time,
         // we need to be careful to not overwrite things we have already set.
@@ -1203,10 +1229,17 @@ Any SAL_CALL Cell::getPropertyValue( const OUString& PropertyName )
     }
     default:
     {
+        Any aAny;
+        if (pMap->nWID >= OWN_ATTR_VALUE_START && pMap->nWID <= OWN_ATTR_VALUE_END)
+        {
+            // Not an item of its own, like the numbering of a single paragraph.
+            SvxUnoTextRangeBase::GetPropertyValueHelper( mpProperties->GetMergedItemSet(), pMap, aAny );
+            return aAny;
+        }
+
         SfxItemSet aSet(GetObject().getSdrModelFromSdrObject().GetItemPool(), pMap->nWID, pMap->nWID);
         aSet.Put(mpProperties->GetItem(pMap->nWID));
 
-        Any aAny;
         if(!SvxUnoTextRangeBase::GetPropertyValueHelper( aSet, pMap, aAny ))
             aAny = GetAnyForItem( aSet, pMap );
 
@@ -1245,6 +1278,8 @@ void SAL_CALL Cell::setPropertyValues( const Sequence< OUString >& aPropertyName
 
     if(mpProperties == nullptr)
         throw DisposedException();
+
+    RecordUnoChange();
 
     const sal_Int32 nCount = aPropertyNames.getLength();
     if (nCount != aValues.getLength())
@@ -1517,6 +1552,8 @@ void SAL_CALL Cell::setPropertyToDefault( const OUString& PropertyName )
     if(mpProperties == nullptr)
         throw DisposedException();
 
+    RecordUnoChange();
+
     const SfxItemPropertyMapEntry* pMap = mpPropSet->getPropertyMapEntry(PropertyName);
     if( pMap )
     {
@@ -1598,6 +1635,9 @@ Any SAL_CALL Cell::getPropertyDefault( const OUString& aPropertyName )
 
 void SAL_CALL Cell::setAllPropertiesToDefault()
 {
+    ::SolarMutexGuard aGuard;
+
+    RecordUnoChange();
     mpProperties.reset(new sdr::properties::CellProperties( static_cast< SdrTableObj& >( GetObject() ), this ));
 
     SdrOutliner& rOutliner = GetObject().ImpGetDrawOutliner();
@@ -1646,6 +1686,8 @@ Sequence< Any > SAL_CALL Cell::getPropertyDefaults( const Sequence< OUString >& 
 
 void SAL_CALL Cell::insertTextContent( const Reference< XTextRange >& xRange, const Reference< XTextContent >& xContent, sal_Bool bAbsorb )
 {
+    ::SolarMutexGuard aGuard;
+
     SvxUnoTextBase::insertTextContent( xRange, xContent, bAbsorb );
     notifyModified();
 }
@@ -1653,6 +1695,8 @@ void SAL_CALL Cell::insertTextContent( const Reference< XTextRange >& xRange, co
 
 void SAL_CALL Cell::removeTextContent( const Reference< XTextContent >& xContent )
 {
+    ::SolarMutexGuard aGuard;
+
     SvxUnoTextBase::removeTextContent( xContent );
     notifyModified();
 }
@@ -1663,6 +1707,8 @@ void SAL_CALL Cell::removeTextContent( const Reference< XTextContent >& xContent
 
 void SAL_CALL Cell::insertString( const Reference< XTextRange >& xRange, const OUString& aString, sal_Bool bAbsorb )
 {
+    ::SolarMutexGuard aGuard;
+
     SvxUnoTextBase::insertString( xRange, aString, bAbsorb );
     notifyModified();
 }
@@ -1670,6 +1716,8 @@ void SAL_CALL Cell::insertString( const Reference< XTextRange >& xRange, const O
 
 void SAL_CALL Cell::insertControlCharacter( const Reference< XTextRange >& xRange, sal_Int16 nControlCharacter, sal_Bool bAbsorb )
 {
+    ::SolarMutexGuard aGuard;
+
     SvxUnoTextBase::insertControlCharacter( xRange, nControlCharacter, bAbsorb );
     notifyModified();
 }
@@ -1687,6 +1735,8 @@ OUString SAL_CALL Cell::getString(  )
 
 void SAL_CALL Cell::setString( const OUString& aString )
 {
+    ::SolarMutexGuard aGuard;
+
     SvxUnoTextBase::setString( aString );
     notifyModified();
 }

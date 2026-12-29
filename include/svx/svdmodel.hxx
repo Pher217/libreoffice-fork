@@ -126,6 +126,11 @@ public:
 //      OReportModel
 
 struct SdrModelImpl;
+namespace svx
+{
+class UnoUndoExtra;
+class UnoUndoRecorder;
+}
 
 class SVXCORE_DLLPUBLIC SdrModel : public SfxBroadcaster, public tools::WeakBase
 {
@@ -510,6 +515,12 @@ public:
         calls are routed to this interface if given */
     void SetSdrUndoManager( SfxUndoManager* pUndoManager );
     SfxUndoManager* GetSdrUndoManager() const;
+
+    /** While a recorder is set, changes made over UNO get undo actions, see UnoUndoRecorder. */
+    void SetUnoUndoRecorder(std::unique_ptr<svx::UnoUndoRecorder> pRecorder);
+    svx::UnoUndoRecorder* GetUnoUndoRecorder() const;
+    /// What the application keeps for the object and its undo has to bring back, or null.
+    virtual std::unique_ptr<svx::UnoUndoExtra> CreateUnoUndoExtra(SdrObject& rObject) const;
 
     /** applications can set their own undo factory to override creation of
         undo actions. The SdrModel will become owner of the given SdrUndoFactory

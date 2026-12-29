@@ -41,6 +41,7 @@
 #include <svx/svdpagv.hxx>
 #include <svx/svdundo.hxx>
 #include <svx/unopage.hxx>
+#include <svx/unoundo.hxx>
 #include "shapeimpl.hxx"
 #include <svx/unodraw/SvxTableShape.hxx>
 #include <svx/dialmgr.hxx>
@@ -64,6 +65,13 @@ using namespace ::com::sun::star::container;
 using namespace ::com::sun::star::drawing;
 
 UNO3_GETIMPLEMENTATION_IMPL( SvxDrawPage );
+
+static void lcl_insertObject(SdrPage& rPage, SdrObject& rObject, size_t nPos = SAL_MAX_SIZE)
+{
+    rPage.InsertObject(&rObject, nPos);
+    if (auto pRecorder = svx::UnoUndoRecorder::get(rPage.getSdrModelFromSdrPage()))
+        pRecorder->objectInserted(rObject);
+}
 
 SvxDrawPage::SvxDrawPage(SdrPage* pInPage) // TTTT should be reference
 :    mpPage(pInPage)
@@ -188,7 +196,7 @@ void SAL_CALL SvxDrawPage::add( const uno::Reference< drawing::XShape >& xShape 
     }
     else if ( !pObj->IsInserted() )
     {
-        mpPage->InsertObject( pObj.get() );
+        lcl_insertObject( *mpPage, *pObj );
 
         if(bNeededToClone)
         {
@@ -209,7 +217,7 @@ void SAL_CALL SvxDrawPage::add( const uno::Reference< drawing::XShape >& xShape 
 
     if ( !pObj->IsInserted() )
     {
-        mpPage->InsertObject( pObj.get() );
+        lcl_insertObject( *mpPage, *pObj );
     }
 
     mpModel->SetChanged();
@@ -244,7 +252,7 @@ void SAL_CALL SvxDrawPage::addBottom( const uno::Reference< drawing::XShape >& x
     }
     else if ( !pObj->IsInserted() )
     {
-        mpPage->InsertObject( pObj.get(), 0 );
+        lcl_insertObject( *mpPage, *pObj, 0 );
     }
 
     pShape->Create( pObj.get(), this );
@@ -252,7 +260,7 @@ void SAL_CALL SvxDrawPage::addBottom( const uno::Reference< drawing::XShape >& x
 
     if ( !pObj->IsInserted() )
     {
-        mpPage->InsertObject( pObj.get(), 0 );
+        lcl_insertObject( *mpPage, *pObj, 0 );
     }
 
     mpModel->SetChanged();
@@ -305,6 +313,8 @@ void SvxDrawPage::sort( const css::uno::Sequence< sal_Int32 >& sortOrder )
         throw lang::DisposedException();
 
     auto newOrder = comphelper::sequenceToContainer<std::vector<sal_Int32>>(sortOrder);
+    if (svx::UnoUndoRecorder::get(*mpModel))
+        mpModel->AddUndo(mpModel->GetSdrUndoFactory().CreateUndoSort(*mpPage, newOrder));
     mpPage->sort(newOrder);
 }
 
@@ -823,9 +833,9 @@ rtl::Reference<SdrObject> SvxDrawPage::CreateSdrObject( const Reference< drawing
         if ( !pObj->IsInserted() && !pObj->IsDoNotInsertIntoPageAutomatically() )
         {
             if(bBeginning)
-                mpPage->InsertObject( pObj.get(), 0 );
+                lcl_insertObject( *mpPage, *pObj, 0 );
             else
-                mpPage->InsertObject( pObj.get() );
+                lcl_insertObject( *mpPage, *pObj );
         }
     }
 
