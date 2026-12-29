@@ -63,6 +63,10 @@ SW_DLLPUBLIC bool UCB_IsFile( const OUString& rURL );
     // is the URL an existing directory?
 bool UCB_IsDirectory( const OUString& rURL );
 
+    // is the URL inside an installation that must not be changed? On macOS that is the application
+    // bundle: a change breaks its signature, and the next version replaces it.
+SW_DLLPUBLIC bool IsInReadOnlyInstallation( const OUString& rURL );
+
 /// helper to check if fill style is set to color or bitmap
 /// and thus formerly used SvxBrushItem parts need to be mapped
 /// for backwards compatibility

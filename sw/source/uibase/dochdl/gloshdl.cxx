@@ -109,7 +109,7 @@ void SwGlossaryHdl::SetCurGroup(const OUString &rGrp, bool bApi, bool bAlwaysCre
     OUString sGroup(rGrp);
     if (sGroup.indexOf(GLOS_DELIM)<0 && !FindGroupName(sGroup))
     {
-        sGroup += OUStringChar(GLOS_DELIM) + "0";
+        sGroup += OUStringChar(GLOS_DELIM) + OUString::number(m_rStatGlossaries.GetWritablePath(0));
     }
     if(m_pCurGrp)
     {

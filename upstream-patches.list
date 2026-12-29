@@ -167,6 +167,19 @@ sc/inc/autoform.hxx
 sc/qa/unit/uicalc/uicalc2.cxx
 sc/source/core/tool/autoform.cxx
 svx/source/table/tableautofmt.cxx
+# AutoText: folders inside the macOS application are read-only, writing goes to the profile.
+sw/inc/swunohelper.hxx
+sw/qa/extras/unowriter/unowriter.cxx
+sw/source/core/swg/SwXMLTextBlocks.cxx
+sw/source/core/unocore/swunohelper.cxx
+sw/source/ui/misc/glosbib.cxx
+sw/source/uibase/dochdl/gloshdl.cxx
+sw/source/uibase/inc/glosdoc.hxx
+sw/source/uibase/misc/glosdoc.cxx
+# Gallery: scripts respect a read-only theme as the user interface does.
+svx/qa/unit/gallery/test_gallery.cxx
+svx/source/gallery2/galtheme.cxx
+svx/source/unogallery/unogaltheme.cxx
 
 ## --- UNO acceptor: per-user pipe, not TCP 2002 (project#360) ----------------------
 # Setup.xcu sets the default acceptor the agent connects to. The two osl pipe files

@@ -74,20 +74,29 @@ SwGlossaryGroupDlg::SwGlossaryGroupDlg(weld::Window * pParent,
     m_xNameED->connect_size_allocate(LINK(this, SwGlossaryGroupDlg, EntrySizeAllocHdl));
     m_xPathLB->connect_size_allocate(LINK(this, SwGlossaryGroupDlg, EntrySizeAllocHdl));
 
+    int nActive = 0;
     for (const auto& rPath : rPathArr)
     {
         INetURLObject aTempURL(rPath);
         const OUString sPath = aTempURL.GetMainURL(INetURLObject::DecodeMechanism::WithCharset );
         sal_uInt32 nCaseReadonly = 0;
-        utl::TempFileNamed aTempFile(&sPath);
-        aTempFile.EnableKillingFile();
-        if(!aTempFile.IsValid())
+        if (SWUnoHelper::IsInReadOnlyInstallation(rPath))
             nCaseReadonly |= PATH_READONLY;
-        else if( SWUnoHelper::UCB_IsCaseSensitiveFileName( aTempFile.GetURL()))
-            nCaseReadonly |= PATH_CASE_SENSITIVE;
+        else
+        {
+            utl::TempFileNamed aTempFile(&sPath);
+            aTempFile.EnableKillingFile();
+            if(!aTempFile.IsValid())
+                nCaseReadonly |= PATH_READONLY;
+            else if( SWUnoHelper::UCB_IsCaseSensitiveFileName( aTempFile.GetURL()))
+                nCaseReadonly |= PATH_CASE_SENSITIVE;
+        }
+        if (!(nCaseReadonly & PATH_READONLY))
+            nActive = m_xPathLB->get_count();
         m_xPathLB->append(OUString::number(nCaseReadonly), sPath);
     }
-    m_xPathLB->set_active(0);
+    // the last folder that can be written to is the one of the user
+    m_xPathLB->set_active(nActive);
     m_xPathLB->set_sensitive(true);
 
     const size_t nCount = pHdl->GetGroupCnt();

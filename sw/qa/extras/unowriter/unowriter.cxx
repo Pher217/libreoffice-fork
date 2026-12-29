@@ -40,10 +40,17 @@
 #include <com/sun/star/text/XTextTable.hpp>
 #include <com/sun/star/text/XPageCursor.hpp>
 
+#include <config_features.h>
+#include <config_folders.h>
 #include <officecfg/Office/Writer.hxx>
 
 #include <comphelper/propertyvalue.hxx>
 #include <comphelper/scopeguard.hxx>
+#include <osl/file.hxx>
+#include <rtl/bootstrap.hxx>
+#include <tools/stream.hxx>
+#include <tools/urlobj.hxx>
+#include <unotools/pathoptions.hxx>
 #include <tools/UnitConversion.hxx>
 #include <toolkit/helper/vclunohelper.hxx>
 #include <vcl/graphicfilter.hxx>
@@ -64,6 +71,8 @@
 #include <fmtanchr.hxx>
 #include <unotxdoc.hxx>
 #include <docsh.hxx>
+
+#include <map>
 
 using namespace ::com::sun::star;
 
@@ -389,6 +398,110 @@ CPPUNIT_TEST_FIXTURE(SwUnoWriter, testXAutoTextGroup)
     // Remove our temporary group
     xAutoTextContainer->removeByName(sGroupName);
 }
+
+#if defined MACOSX && HAVE_FEATURE_READONLY_INSTALLSET
+namespace
+{
+/// Name and content of every file below rURL.
+void collectFiles(const OUString& rURL, std::map<OUString, OString>& rFiles)
+{
+    osl::Directory aDirectory(rURL);
+    CPPUNIT_ASSERT_EQUAL(osl::FileBase::E_None, aDirectory.open());
+    osl::DirectoryItem aItem;
+    while (aDirectory.getNextItem(aItem) == osl::FileBase::E_None)
+    {
+        osl::FileStatus aStatus(osl_FileStatus_Mask_Type | osl_FileStatus_Mask_FileURL);
+        CPPUNIT_ASSERT_EQUAL(osl::FileBase::E_None, aItem.getFileStatus(aStatus));
+        if (aStatus.isDirectory())
+            collectFiles(aStatus.getFileURL(), rFiles);
+        else
+        {
+            SvFileStream aStream(aStatus.getFileURL(), StreamMode::READ);
+            rFiles[aStatus.getFileURL()] = read_uInt8s_ToOString(aStream, aStream.TellEnd());
+        }
+    }
+}
+
+std::map<OUString, OString> getInstalledAutoText()
+{
+    OUString aURL(u"$BRAND_BASE_DIR/" LIBO_SHARE_FOLDER "/autotext"_ustr);
+    rtl::Bootstrap::expandMacros(aURL);
+    std::map<OUString, OString> aFiles;
+    collectFiles(aURL, aFiles);
+    CPPUNIT_ASSERT(!aFiles.empty());
+    return aFiles;
+}
+}
+
+CPPUNIT_TEST_FIXTURE(SwUnoWriter, testAutoTextIsSavedInProfile)
+{
+    // GIVEN the installed AutoText, which is part of the signed application
+    createSwDoc("xautotextgroup.odt");
+    uno::Reference<text::XTextRange> xRange = getRun(getParagraph(1), 1);
+    const std::map<OUString, OString> aInstalled = getInstalledAutoText();
+    uno::Reference<text::XAutoTextContainer> xContainer
+        = text::AutoTextContainer::create(comphelper::getProcessComponentContext());
+    uno::Reference<container::XNameAccess> xNames(xContainer, uno::UNO_QUERY_THROW);
+
+    // WHEN categories are made without a folder, and for the numbers of the installed folders
+    for (const OUString& rName : { u"OLNone"_ustr, u"OLZero*0"_ustr, u"OLOne*1"_ustr })
+    {
+        uno::Reference<text::XAutoTextGroup> xGroup = xContainer->insertNewByName(rName);
+        xGroup->insertNewByName(u"OLT"_ustr, u"Test entry"_ustr, xRange);
+
+        // THEN each is found by the name that was asked for, with its entry
+        CPPUNIT_ASSERT(xNames->hasByName(rName));
+        uno::Reference<text::XAutoTextGroup> xFound(xNames->getByName(rName), uno::UNO_QUERY);
+        CPPUNIT_ASSERT(ensureAutoTextExistsByName(xFound, u"OLT"_ustr));
+        // AND its file is in the profile
+        const OUString aPaths = SvtPathOptions().GetAutoTextPath();
+        INetURLObject aURL;
+        aURL.SetSmartURL(aPaths.copy(aPaths.lastIndexOf(';') + 1));
+        aURL.Append(Concat2View(rName.getToken(0, '*') + ".bau"));
+        osl::DirectoryItem aItem;
+        CPPUNIT_ASSERT_EQUAL(osl::FileBase::E_None,
+                             osl::DirectoryItem::get(
+                                 aURL.GetMainURL(INetURLObject::DecodeMechanism::NONE), aItem));
+        xContainer->removeByName(rName);
+        CPPUNIT_ASSERT(!xNames->hasByName(rName));
+    }
+
+    // AND the application is as before
+    CPPUNIT_ASSERT(aInstalled == getInstalledAutoText());
+}
+
+CPPUNIT_TEST_FIXTURE(SwUnoWriter, testInstalledAutoTextIsReadOnly)
+{
+    // GIVEN an installed AutoText category
+    createSwDoc("xautotextgroup.odt");
+    uno::Reference<text::XTextRange> xRange = getRun(getParagraph(1), 1);
+    const std::map<OUString, OString> aInstalled = getInstalledAutoText();
+    uno::Reference<text::XAutoTextContainer> xContainer
+        = text::AutoTextContainer::create(comphelper::getProcessComponentContext());
+    uno::Reference<container::XNameAccess> xNames(xContainer, uno::UNO_QUERY_THROW);
+    uno::Reference<text::XAutoTextGroup> xGroup(xNames->getByName(u"standard"_ustr),
+                                                uno::UNO_QUERY_THROW);
+    const uno::Sequence<OUString> aEntries = xGroup->getElementNames();
+    CPPUNIT_ASSERT(aEntries.hasElements());
+
+    // WHEN it is to be changed or removed
+    CPPUNIT_ASSERT_THROW(xGroup->insertNewByName(u"OLT"_ustr, u"Test entry"_ustr, xRange),
+                         uno::RuntimeException);
+    xGroup->removeByName(aEntries[0]);
+    xContainer->removeByName(u"standard"_ustr);
+
+    // THEN the application is as before, and an entry can still be put into a document
+    CPPUNIT_ASSERT(aInstalled == getInstalledAutoText());
+    xGroup.set(xNames->getByName(u"standard"_ustr), uno::UNO_QUERY_THROW);
+    CPPUNIT_ASSERT_EQUAL(aEntries.getLength(), xGroup->getElementNames().getLength());
+    uno::Reference<text::XAutoTextEntry> xEntry(xGroup->getByName(aEntries[0]),
+                                                uno::UNO_QUERY_THROW);
+    uno::Reference<text::XTextDocument> xDocument(mxComponent, uno::UNO_QUERY_THROW);
+    const sal_Int32 nLength = xDocument->getText()->getString().getLength();
+    xEntry->applyTo(xDocument->getText()->getEnd());
+    CPPUNIT_ASSERT(xDocument->getText()->getString().getLength() > nLength);
+}
+#endif
 
 CPPUNIT_TEST_FIXTURE(SwUnoWriter, testSectionAnchorCopyTableAtStart)
 {
