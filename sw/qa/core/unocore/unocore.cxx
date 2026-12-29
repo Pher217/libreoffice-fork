@@ -1220,6 +1220,27 @@ CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testRedlineGone)
     CPPUNIT_ASSERT_THROW(xRedline->getPropertyValue(u"RedlineType"_ustr), lang::DisposedException);
 }
 
+CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testRedlineGoneAndOtherAtSameAddress)
+{
+    uno::Reference<container::XIndexAccess> xRedlines = createRedlines();
+    for (int i = 0; i < 50; ++i)
+    {
+        // GIVEN the UNO object of a tracked change that is accepted after that:
+        uno::Reference<beans::XPropertySet> xOld(xRedlines->getByIndex(0), uno::UNO_QUERY);
+        dispatchCommand(mxComponent, u".uno:AcceptAllTrackedChanges"_ustr, {});
+
+        // WHEN there is a new change, which can get the address of the old one:
+        getSwDocShell()->GetWrtShell()->Insert(u"text"_ustr);
+        uno::Reference<beans::XPropertySet> xNew(xRedlines->getByIndex(0), uno::UNO_QUERY);
+
+        // THEN the old object is not suddenly the new change.
+        // Without the accompanying fix in place, this test would have failed.
+        CPPUNIT_ASSERT(xOld != xNew);
+        CPPUNIT_ASSERT_THROW(xOld->getPropertyValue(u"RedlineType"_ustr), lang::DisposedException);
+        CPPUNIT_ASSERT_EQUAL(u"Insert"_ustr, getProperty<OUString>(xNew, u"RedlineType"_ustr));
+    }
+}
+
 CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testRedlineEnumeration)
 {
     // GIVEN the only reference to an enumeration of the tracked changes:

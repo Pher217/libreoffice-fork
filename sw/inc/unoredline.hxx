@@ -70,6 +70,7 @@ class SwXRedline final
     , public SvtListener
 {
     SwRangeRedline*  m_pRedline;
+    sal_uInt32 m_nRedlineId; ///< another change can get the same address after this one is gone
 
     /// @throws css::uno::RuntimeException if the document or the tracked change is gone
     SwRangeRedline& GetRedlineOrThrow();

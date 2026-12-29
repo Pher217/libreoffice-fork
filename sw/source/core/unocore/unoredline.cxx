@@ -546,7 +546,8 @@ uno::Sequence< beans::PropertyValue > SwXRedlinePortion::CreateRedlineProperties
 
 SwXRedline::SwXRedline(SwRangeRedline& rRedline) :
     SwXText(&rRedline.GetDoc(), CursorType::Redline),
-    m_pRedline(&rRedline)
+    m_pRedline(&rRedline),
+    m_nRedlineId(rRedline.GetId())
 {
     StartListening(GetDoc()->getIDocumentStylePoolAccess().GetPageDescFromPool(SwPoolFormatId::PAGE_STANDARD)->GetNotifier());
 }
@@ -576,8 +577,11 @@ SwRangeRedline& SwXRedline::GetRedlineOrThrow()
         throw uno::RuntimeException();
     // the change can have been accepted, rejected or undone since this object was created
     const SwRedlineTable& rTable = GetDoc()->getIDocumentRedlineAccess().GetRedlineTable();
-    if (std::find(rTable.begin(), rTable.end(), m_pRedline) == rTable.end())
+    if (std::find(rTable.begin(), rTable.end(), m_pRedline) == rTable.end()
+        || m_pRedline->GetId() != m_nRedlineId)
+    {
         throw lang::DisposedException(u"SwXRedline: the tracked change is gone"_ustr, getXWeak());
+    }
     return *m_pRedline;
 }
 
@@ -714,7 +718,8 @@ void SwXRedline::Notify( const SfxHint& rHint )
     else if(rHint.GetId() == SfxHintId::SwFindRedline)
     {
         auto pHint = static_cast<const sw::FindRedlineHint*>(&rHint);
-        if(!*pHint->m_ppXRedline && &pHint->m_rRedline == GetRedline())
+        if(!*pHint->m_ppXRedline && &pHint->m_rRedline == GetRedline()
+           && pHint->m_rRedline.GetId() == m_nRedlineId)
             *pHint->m_ppXRedline = this;
     }
 }
