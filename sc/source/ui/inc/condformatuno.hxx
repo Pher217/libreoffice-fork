@@ -71,6 +71,8 @@ public:
     virtual ~ScCondFormatObj() override;
 
     ScDocShell* getDocShell();
+    /// To be called before anything about the format changes.
+    void recordUnoChange();
 
     // XConditionalFormat
     virtual void SAL_CALL createEntry(const sal_Int32 nType, const sal_Int32 nPos) override;
@@ -179,6 +181,8 @@ public:
     virtual void SAL_CALL   removeVetoableChangeListener( const OUString& PropertyName,
                                     const css::uno::Reference< css::beans::XVetoableChangeListener >& aListener ) override;
 
+    void recordUnoChange() { mxParent->recordUnoChange(); }
+
 private:
     rtl::Reference<ScCondFormatObj> mxParent;
     SfxItemPropertySet maPropSet;
@@ -240,6 +244,8 @@ public:
     virtual void SAL_CALL   removeVetoableChangeListener( const OUString& PropertyName,
                                     const css::uno::Reference< css::beans::XVetoableChangeListener >& aListener ) override;
 
+    void recordUnoChange() { mxParent->recordUnoChange(); }
+
 private:
     rtl::Reference<ScCondFormatObj> mxParent;
     SfxItemPropertySet maPropSet;
@@ -296,6 +302,8 @@ public:
                                     const css::uno::Reference< css::beans::XVetoableChangeListener >& aListener ) override;
     virtual void SAL_CALL   removeVetoableChangeListener( const OUString& PropertyName,
                                     const css::uno::Reference< css::beans::XVetoableChangeListener >& aListener ) override;
+
+    void recordUnoChange() { mxParent->recordUnoChange(); }
 
 private:
     rtl::Reference<ScCondFormatObj> mxParent;

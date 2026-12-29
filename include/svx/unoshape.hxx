@@ -152,6 +152,9 @@ protected:
     virtual bool setPropertyToDefaultImpl( const SfxItemPropertyMapEntry* pProperty );
 
 public:
+    /// Saves the state of the drawing object, if changes over UNO are to be undone.
+    void RecordUnoChange();
+
     /// @throws css::uno::RuntimeException
     SvxShape( SdrObject* pObj );
     /// @throws css::uno::RuntimeException
@@ -348,6 +351,10 @@ public:
     virtual ~SvxShapeText() noexcept override;
 
     virtual void Create( SdrObject* pNewOpj, SvxDrawPage* pNewPage ) override;
+
+    /** Reads the text of the object anew. After Undo has taken it away, this object would go on
+        with the one it has read before. */
+    void RenewText();
 
     // XInterface
     virtual css::uno::Any SAL_CALL queryAggregation( const css::uno::Type & rType ) override;

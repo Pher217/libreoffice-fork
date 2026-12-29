@@ -588,6 +588,7 @@ public:
 
     SAL_DLLPRIVATE virtual bool        IsReadOnly() const override;
     SAL_DLLPRIVATE virtual void        SetChanged(bool bFlag = true) override;
+    SAL_DLLPRIVATE virtual std::unique_ptr<svx::UnoUndoExtra> CreateUnoUndoExtra(SdrObject& rObject) const override;
 
     SAL_DLLPRIVATE SfxItemPool&        GetPool() { return( *m_pItemPool ); }
 

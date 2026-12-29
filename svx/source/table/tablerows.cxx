@@ -20,6 +20,8 @@
 
 #include <com/sun/star/lang/DisposedException.hpp>
 
+#include <vcl/svapp.hxx>
+
 #include <tablemodel.hxx>
 #include <utility>
 #include "tablerow.hxx"
@@ -63,14 +65,20 @@ void TableRows::throwIfDisposed() const
 
 void SAL_CALL TableRows::insertByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
+    mxTableModel->RecordUnoChange();
     mxTableModel->insertRows( nIndex, nCount );
 }
 
 
 void SAL_CALL TableRows::removeByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
+    mxTableModel->RecordUnoChange();
     mxTableModel->removeRows( nIndex, nCount );
 }
 
@@ -80,6 +88,8 @@ void SAL_CALL TableRows::removeByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 
 sal_Int32 SAL_CALL TableRows::getCount()
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     return mxTableModel->getRowCount();
 }
@@ -87,6 +97,8 @@ sal_Int32 SAL_CALL TableRows::getCount()
 
 Any SAL_CALL TableRows::getByIndex( sal_Int32 Index )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     return Any( Reference< XCellRange >( static_cast< XCellRange* >( mxTableModel->getRow( Index ).get() ) ) );
 }
@@ -104,6 +116,8 @@ Type SAL_CALL TableRows::getElementType()
 
 sal_Bool SAL_CALL TableRows::hasElements()
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     return mxTableModel->getRowCount() != 0;
 }

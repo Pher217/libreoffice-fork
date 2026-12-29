@@ -630,11 +630,13 @@ public:
 
     virtual OUString GetComment() const override;
 
+protected:
+    SCTAB mnTab;
+    ScDocumentUniquePtr mpUndoDoc;
+
 private:
     ScDocumentUniquePtr createUndoRedoData();
     void DoChange(const ScDocument* pDoc);
-    SCTAB mnTab;
-    ScDocumentUniquePtr mpUndoDoc;
     ScDocumentUniquePtr mpRedoDoc;
 };
 

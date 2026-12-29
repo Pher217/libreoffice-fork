@@ -21,6 +21,8 @@
 #include <com/sun/star/lang/DisposedException.hpp>
 #include <com/sun/star/lang/IndexOutOfBoundsException.hpp>
 
+#include <vcl/svapp.hxx>
+
 #include <tablemodel.hxx>
 #include "tablecolumn.hxx"
 #include "tableundo.hxx"
@@ -140,10 +142,13 @@ void SAL_CALL TableColumn::setName( const OUString& aName )
 
 void SAL_CALL TableColumn::setFastPropertyValue( sal_Int32 nHandle, const Any& aValue )
 {
+    ::SolarMutexGuard aGuard;
+
     bool bOk = false;
     bool bChange = false;
 
     SdrModel& rModel(mxTableModel->getSdrTableObj()->getSdrModelFromSdrObject());
+    mxTableModel->RecordUnoChange();
     std::unique_ptr<TableColumnUndo> pUndo;
 
     if( mxTableModel.is() && mxTableModel->getSdrTableObj() && mxTableModel->getSdrTableObj()->IsInserted() && rModel.IsUndoEnabled() )

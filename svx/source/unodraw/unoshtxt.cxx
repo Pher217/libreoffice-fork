@@ -24,6 +24,7 @@
 #include <vcl/svapp.hxx>
 
 #include <svx/unoshtxt.hxx>
+#include <svx/unoundo.hxx>
 #include <editeng/unoedhlp.hxx>
 #include <svl/lstner.hxx>
 #include <rtl/ref.hxx>
@@ -773,6 +774,9 @@ void SvxTextEditSourceImpl::UpdateData()
     {
         if( mpOutliner && mpObject && mpText )
         {
+            if (auto pRecorder = svx::UnoUndoRecorder::get(mpObject->getSdrModelFromSdrObject()))
+                pRecorder->textChanges(*mpObject, *mpText);
+
             SdrTextObj* pTextObj = DynCastSdrTextObj( mpObject );
             if( pTextObj )
             {

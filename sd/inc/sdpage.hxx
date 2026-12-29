@@ -87,6 +87,7 @@ namespace sd {
     class UndoTransition;
     class UndoGeoObject;
     class UndoAttrObject;
+    class UndoUnoPage;
 }
 
 class SAL_DLLPUBLIC_RTTI SdPage final : public FmFormPage, public SdrObjUserCall
@@ -101,6 +102,7 @@ friend class sd::UndoTransition;
 friend class ModifyPageUndoAction;
 friend class sd::UndoGeoObject;
 friend class sd::UndoAttrObject;
+friend class sd::UndoUnoPage;
 
     PageKind    mePageKind;               ///< page type
     AutoLayout  meAutoLayout;             ///< AutoLayout

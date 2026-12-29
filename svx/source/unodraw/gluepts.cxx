@@ -29,6 +29,9 @@
 
 #include <svx/svdobj.hxx>
 #include <svx/svdglue.hxx>
+#include <svx/svdmodel.hxx>
+#include <svx/unoundo.hxx>
+#include <vcl/svapp.hxx>
 
 #include "gluepts.hxx"
 
@@ -196,6 +199,13 @@ static void convert( const drawing::GluePoint2& rUnoGlue, SdrGluePoint& rSdrGlue
     }
 }
 
+/// Saves the state of the drawing object, if changes over UNO are to be undone.
+static void recordChange( SdrObject& rObject )
+{
+    if (auto pRecorder = svx::UnoUndoRecorder::get(rObject.getSdrModelFromSdrObject()))
+        pRecorder->objectChanges(rObject);
+}
+
 SvxUnoGluePointAccess::SvxUnoGluePointAccess( SdrObject* pObject ) noexcept
 : mpObject( pObject )
 {
@@ -204,6 +214,8 @@ SvxUnoGluePointAccess::SvxUnoGluePointAccess( SdrObject* pObject ) noexcept
 // XIdentifierContainer
 sal_Int32 SAL_CALL SvxUnoGluePointAccess::insert( const uno::Any& aElement )
 {
+    ::SolarMutexGuard aGuard;
+
     if( auto pObject = mpObject.get() )
     {
         SdrGluePointList* pList = pObject->ForceGluePointList();
@@ -216,6 +228,7 @@ sal_Int32 SAL_CALL SvxUnoGluePointAccess::insert( const uno::Any& aElement )
             {
                 SdrGluePoint aSdrGlue;
                 convert( aUnoGlue, aSdrGlue );
+                recordChange( *pObject );
                 sal_uInt16 nId = pList->Insert( aSdrGlue );
 
                 // only repaint, no objectchange
@@ -234,6 +247,8 @@ sal_Int32 SAL_CALL SvxUnoGluePointAccess::insert( const uno::Any& aElement )
 
 void SAL_CALL SvxUnoGluePointAccess::removeByIdentifier( sal_Int32 Identifier )
 {
+    ::SolarMutexGuard aGuard;
+
     auto pObject = mpObject.get();
     if( pObject && ( Identifier >= NON_USER_DEFINED_GLUE_POINTS ))
     {
@@ -247,6 +262,7 @@ void SAL_CALL SvxUnoGluePointAccess::removeByIdentifier( sal_Int32 Identifier )
         {
             if( (*pList)[i].GetId() == nId )
             {
+                recordChange( *pObject );
                 pList->Delete( i );
 
                 // only repaint, no objectchange
@@ -264,6 +280,8 @@ void SAL_CALL SvxUnoGluePointAccess::removeByIdentifier( sal_Int32 Identifier )
 // XIdentifierReplace
 void SAL_CALL SvxUnoGluePointAccess::replaceByIdentifer( sal_Int32 Identifier, const uno::Any& aElement )
 {
+    ::SolarMutexGuard aGuard;
+
     auto pObject = mpObject.get();
     if( !pObject )
         return;
@@ -283,6 +301,7 @@ void SAL_CALL SvxUnoGluePointAccess::replaceByIdentifer( sal_Int32 Identifier, c
         {
             // change the gluepoint
             SdrGluePoint& rTempPoint = (*pList)[i];
+            recordChange( *pObject );
             convert( aGluePoint, rTempPoint );
 
             // only repaint, no objectchange
@@ -299,6 +318,8 @@ void SAL_CALL SvxUnoGluePointAccess::replaceByIdentifer( sal_Int32 Identifier, c
 // XIdentifierAccess
 uno::Any SAL_CALL SvxUnoGluePointAccess::getByIdentifier( sal_Int32 Identifier )
 {
+    ::SolarMutexGuard aGuard;
+
     auto pObject = mpObject.get();
     if( pObject )
     {
@@ -340,6 +361,8 @@ uno::Any SAL_CALL SvxUnoGluePointAccess::getByIdentifier( sal_Int32 Identifier )
 
 uno::Sequence< sal_Int32 > SAL_CALL SvxUnoGluePointAccess::getIdentifiers()
 {
+    ::SolarMutexGuard aGuard;
+
     auto pObject = mpObject.get();
     if( pObject )
     {
@@ -371,6 +394,8 @@ uno::Sequence< sal_Int32 > SAL_CALL SvxUnoGluePointAccess::getIdentifiers()
 // XIndexContainer
 void SAL_CALL SvxUnoGluePointAccess::insertByIndex( sal_Int32, const uno::Any& Element )
 {
+    ::SolarMutexGuard aGuard;
+
     auto pObject = mpObject.get();
     if( pObject )
     {
@@ -383,6 +408,7 @@ void SAL_CALL SvxUnoGluePointAccess::insertByIndex( sal_Int32, const uno::Any& E
             {
                 SdrGluePoint aSdrGlue;
                 convert( aUnoGlue, aSdrGlue );
+                recordChange( *pObject );
                 pList->Insert( aSdrGlue );
 
                 // only repaint, no objectchange
@@ -401,6 +427,8 @@ void SAL_CALL SvxUnoGluePointAccess::insertByIndex( sal_Int32, const uno::Any& E
 
 void SAL_CALL SvxUnoGluePointAccess::removeByIndex( sal_Int32 Index )
 {
+    ::SolarMutexGuard aGuard;
+
     auto pObject = mpObject.get();
     if( pObject )
     {
@@ -410,6 +438,7 @@ void SAL_CALL SvxUnoGluePointAccess::removeByIndex( sal_Int32 Index )
             Index -= 4;
             if( Index >= 0 && Index < pList->GetCount() )
             {
+                recordChange( *pObject );
                 pList->Delete( static_cast<sal_uInt16>(Index) );
 
                 // only repaint, no objectchange
@@ -427,6 +456,8 @@ void SAL_CALL SvxUnoGluePointAccess::removeByIndex( sal_Int32 Index )
 // XIndexReplace
 void SAL_CALL SvxUnoGluePointAccess::replaceByIndex( sal_Int32 Index, const uno::Any& Element )
 {
+    ::SolarMutexGuard aGuard;
+
     drawing::GluePoint2 aUnoGlue;
     if(!(Element >>= aUnoGlue))
         throw lang::IllegalArgumentException();
@@ -439,6 +470,7 @@ void SAL_CALL SvxUnoGluePointAccess::replaceByIndex( sal_Int32 Index, const uno:
         if( pList && Index < pList->GetCount() )
         {
             SdrGluePoint& rGlue = (*pList)[static_cast<sal_uInt16>(Index)];
+            recordChange( *pObject );
             convert( aUnoGlue, rGlue );
 
             // only repaint, no objectchange
@@ -453,6 +485,8 @@ void SAL_CALL SvxUnoGluePointAccess::replaceByIndex( sal_Int32 Index, const uno:
 // XIndexAccess
 sal_Int32 SAL_CALL SvxUnoGluePointAccess::getCount()
 {
+    ::SolarMutexGuard aGuard;
+
     auto pObject = mpObject.get();
     sal_Int32 nCount = 0;
     if( pObject )
@@ -471,6 +505,8 @@ sal_Int32 SAL_CALL SvxUnoGluePointAccess::getCount()
 
 uno::Any SAL_CALL SvxUnoGluePointAccess::getByIndex( sal_Int32 Index )
 {
+    ::SolarMutexGuard aGuard;
+
     auto pObject = mpObject.get();
     if( Index >= 0 && pObject )
     {

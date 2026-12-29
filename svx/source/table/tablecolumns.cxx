@@ -21,6 +21,8 @@
 #include <com/sun/star/lang/DisposedException.hpp>
 #include <com/sun/star/lang/IndexOutOfBoundsException.hpp>
 
+#include <vcl/svapp.hxx>
+
 #include <tablemodel.hxx>
 #include <utility>
 #include "tablecolumns.hxx"
@@ -64,14 +66,20 @@ void TableColumns::throwIfDisposed() const
 
 void SAL_CALL TableColumns::insertByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
+    mxTableModel->RecordUnoChange();
     mxTableModel->insertColumns( nIndex, nCount );
 }
 
 
 void SAL_CALL TableColumns::removeByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
+    mxTableModel->RecordUnoChange();
     mxTableModel->removeColumns( nIndex, nCount );
 }
 
@@ -81,6 +89,8 @@ void SAL_CALL TableColumns::removeByIndex( sal_Int32 nIndex, sal_Int32 nCount )
 
 sal_Int32 SAL_CALL TableColumns::getCount()
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
     return mxTableModel->getColumnCount();
 }
@@ -88,6 +98,8 @@ sal_Int32 SAL_CALL TableColumns::getCount()
 
 Any SAL_CALL TableColumns::getByIndex( sal_Int32 Index )
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
 
     if( ( Index < 0 ) || ( Index >= mxTableModel->getColumnCount() ) )
@@ -110,6 +122,8 @@ Type SAL_CALL TableColumns::getElementType()
 
 sal_Bool SAL_CALL TableColumns::hasElements()
 {
+    ::SolarMutexGuard aGuard;
+
     throwIfDisposed();
 
     return mxTableModel->getColumnCount() != 0;

@@ -225,3 +225,56 @@ sw/qa/extras/ww8export/ww8export4.cxx
 sw/source/filter/ww8/wrtw8sty.cxx
 sw/source/filter/ww8/wrtww8.hxx
 sw/source/filter/ww8/ww8atr.cxx
+
+## --- Undo for changes over UNO (agent#909) ----------------------------------------
+# The document property RecordUnoUndo (sd, sc) sets a recorder at the drawing model.
+# While it is on and an undo context is open, the UNO wrappers save the state of an
+# object, slide, style, table cell, conditional format or frozen pane before they
+# change it. Every touched place is one call that does nothing when it is off. The
+# recorder and its undo actions are files of our own: include/svx/unoundo.hxx,
+# svx/source/svdraw/svdunoundo.cxx, sd/source/core/undo/undounostate.cxx,
+# sc/source/ui/undo/undouno.cxx, each with its tests in qa/unit/unoundo.cxx.
+# cell.cxx also stops reading a cell's numbering of single paragraphs as an item,
+# which crashed.
+include/svx/svdmodel.hxx
+include/svx/unoshape.hxx
+sc/Module_sc.mk
+sc/inc/drwlayer.hxx
+sc/source/core/data/drwlayer.cxx
+sc/source/ui/docshell/docfunc.cxx
+sc/source/ui/inc/condformatuno.hxx
+sc/source/ui/inc/undoblk.hxx
+sc/source/ui/inc/undodraw.hxx
+sc/source/ui/inc/viewdata.hxx
+sc/source/ui/undo/undotab.cxx
+sc/source/ui/unoobj/cellsuno.cxx
+sc/source/ui/unoobj/condformatuno.cxx
+sc/source/ui/unoobj/docuno.cxx
+sc/source/ui/unoobj/shapeuno.cxx
+sc/source/ui/unoobj/viewuno.cxx
+sc/source/ui/view/viewdata.cxx
+sd/Module_sd.mk
+sd/inc/drawdoc.hxx
+sd/inc/sdpage.hxx
+sd/source/core/stlsheet.cxx
+sd/source/ui/unoidl/unomodel.cxx
+sd/source/ui/unoidl/unoobj.cxx
+sd/source/ui/unoidl/unopage.cxx
+svx/Library_svxcore.mk
+svx/qa/unit/svdraw.cxx
+svx/source/inc/cell.hxx
+svx/source/inc/tablemodel.hxx
+svx/source/table/cell.cxx
+svx/source/table/cellcursor.cxx
+svx/source/table/tablecolumn.cxx
+svx/source/table/tablecolumns.cxx
+svx/source/table/tablemodel.cxx
+svx/source/table/tablerow.cxx
+svx/source/table/tablerows.cxx
+svx/source/table/tableundo.cxx
+svx/source/table/tableundo.hxx
+svx/source/unodraw/gluepts.cxx
+svx/source/unodraw/unopage.cxx
+svx/source/unodraw/unoshap2.cxx
+svx/source/unodraw/unoshape.cxx
+svx/source/unodraw/unoshtxt.cxx

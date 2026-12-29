@@ -50,6 +50,7 @@
 #include <drtxtob.hxx>
 #include <transobj.hxx>
 #include <editsh.hxx>
+#include <undouno.hxx>
 #include <viewuno.hxx>
 #include <cellsuno.hxx>
 #include <miscuno.hxx>
@@ -1640,6 +1641,7 @@ void SAL_CALL ScTabViewObj::splitAtPosition( sal_Int32 nPixelX, sal_Int32 nPixel
     ScTabViewShell* pViewSh = GetViewShell();
     if (pViewSh)
     {
+        sc::unoundo::splitChanges(*pViewSh);
         pViewSh->SplitAtPixel( Point( nPixelX, nPixelY ) );
         pViewSh->FreezeSplitters( false );
         pViewSh->InvalidateSplit();
@@ -1652,6 +1654,8 @@ void SAL_CALL ScTabViewObj::freezeAtPosition( sal_Int32 nColumns, sal_Int32 nRow
     ScTabViewShell* pViewSh = GetViewShell();
     if (!pViewSh)
         return;
+
+    sc::unoundo::splitChanges(*pViewSh);
 
     //  first, remove them all -> no stress with scrolling in the meantime
 

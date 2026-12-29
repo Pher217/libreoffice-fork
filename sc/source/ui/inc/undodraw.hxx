@@ -36,6 +36,7 @@ public:
                             ScUndoDraw( std::unique_ptr<SfxUndoAction> pUndo, ScDocShell& rDocSh );
     virtual                 ~ScUndoDraw() override;
 
+    const SfxUndoAction* GetDrawUndo() const { return pDrawUndo.get(); }
     std::unique_ptr<SfxUndoAction> ReleaseDrawUndo()   { return std::move(pDrawUndo); }
 
     virtual void            Undo() override;

@@ -20,6 +20,8 @@
 #include <sal/config.h>
 
 #include <com/sun/star/lang/NoSupportException.hpp>
+
+#include <vcl/svapp.hxx>
 #include <svx/svdotable.hxx>
 #include "cellcursor.hxx"
 #include "tablelayouter.hxx"
@@ -237,6 +239,8 @@ bool CellCursor::GetMergedSelection( CellPos& rStart, CellPos& rEnd )
 
 void SAL_CALL CellCursor::merge(  )
 {
+    ::SolarMutexGuard aGuard;
+
     CellPos aStart, aEnd;
     if( !GetMergedSelection( aStart, aEnd ) )
         throw NoSupportException();
@@ -244,6 +248,7 @@ void SAL_CALL CellCursor::merge(  )
     if( !mxTable.is() || (mxTable->getSdrTableObj() == nullptr) )
         throw DisposedException();
 
+    mxTable->RecordUnoChange();
     SdrModel& rModel(mxTable->getSdrTableObj()->getSdrModelFromSdrObject());
     const bool bUndo(mxTable->getSdrTableObj()->IsInserted() && rModel.IsUndoEnabled());
 
@@ -498,12 +503,15 @@ void CellCursor::split_vertical( sal_Int32 nRows )
 
 void SAL_CALL CellCursor::split( sal_Int32 nColumns, sal_Int32 nRows )
 {
+    ::SolarMutexGuard aGuard;
+
     if( (nColumns < 0) || (nRows < 0) )
         throw IllegalArgumentException();
 
     if( !mxTable.is() || (mxTable->getSdrTableObj() == nullptr) )
         throw DisposedException();
 
+    mxTable->RecordUnoChange();
     SdrModel& rModel(mxTable->getSdrTableObj()->getSdrModelFromSdrObject());
     const bool bUndo(mxTable->getSdrTableObj()->IsInserted() && rModel.IsUndoEnabled());
 
