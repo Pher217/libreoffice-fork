@@ -9,12 +9,18 @@
 
 #include "../helper/qahelper.hxx"
 
+#include <config_folders.h>
+
 #include <comphelper/compbase.hxx>
 #include <editeng/brushitem.hxx>
 #include <LibreOfficeKit/LibreOfficeKitEnums.h>
+#include <osl/file.hxx>
+#include <rtl/bootstrap.hxx>
 #include <sot/exchange.hxx>
 #include <svx/svdpage.hxx>
 #include <tools/stream.hxx>
+#include <tools/urlobj.hxx>
+#include <unotools/pathoptions.hxx>
 #include <vcl/keycodes.hxx>
 #include <vcl/scheduler.hxx>
 #include <stlsheet.hxx>
@@ -29,6 +35,7 @@
 #include <com/sun/star/datatransfer/XTransferable.hpp>
 #include <com/sun/star/sheet/GlobalSheetSettings.hpp>
 #include <com/sun/star/text/XTextRange.hpp>
+#include <autoform.hxx>
 #include <dbdata.hxx>
 #include <document.hxx>
 #include <docsh.hxx>
@@ -1819,6 +1826,80 @@ CPPUNIT_TEST_FIXTURE(ScUiCalcTest2, testTdf170567_paste_Biff12_and_save_ODS)
 
     // No need to keep clipboard content after the test
     xClipboard->setContents({}, {});
+}
+
+namespace
+{
+OString lcl_readFile(const OUString& rURL)
+{
+    SvFileStream aStream(rURL, StreamMode::READ);
+    return read_uInt8s_ToOString(aStream, aStream.TellEnd());
+}
+
+OUString lcl_getInstalledStylesURL()
+{
+    OUString sURL(u"$BRAND_BASE_DIR/" LIBO_SHARE_FOLDER "/calc/tablestyles.xml"_ustr);
+    rtl::Bootstrap::expandMacros(sURL);
+    return sURL;
+}
+
+OUString lcl_getUserStylesURL()
+{
+    INetURLObject aURL;
+    aURL.SetSmartURL(SvtPathOptions().GetUserConfigPath());
+    aURL.Append(u"tablestyles.xml");
+    return aURL.GetMainURL(INetURLObject::DecodeMechanism::NONE);
+}
+}
+
+CPPUNIT_TEST_FIXTURE(ScUiCalcTest2, testAutoFormatIsSavedInProfile)
+{
+    // GIVEN the installed table styles
+    osl::File::remove(lcl_getUserStylesURL());
+    ScGlobal::ResetAutoFormat();
+    const OString aInstalled = lcl_readFile(lcl_getInstalledStylesURL());
+    CPPUNIT_ASSERT(!aInstalled.isEmpty());
+    const size_t nInstalled = ScGlobal::GetOrCreateAutoFormat()->size();
+    CPPUNIT_ASSERT(nInstalled > 0);
+
+    // WHEN a style is added and saved, and the styles are loaded again
+    ScAutoFormat* pFormats = ScGlobal::GetOrCreateAutoFormat();
+    std::unique_ptr<SvxAutoFormatData> pNew(pFormats->GetDefaultData());
+    pNew->SetName(u"Added by test"_ustr);
+    CPPUNIT_ASSERT(pFormats->InsertAutoFormat(pNew.get()));
+    CPPUNIT_ASSERT(pFormats->Save());
+    ScGlobal::ResetAutoFormat();
+
+    // THEN the style is there, beside all installed ones, and the installed file is as before
+    CPPUNIT_ASSERT_EQUAL(nInstalled + 1, ScGlobal::GetOrCreateAutoFormat()->size());
+    CPPUNIT_ASSERT(ScGlobal::GetOrCreateAutoFormat()->FindAutoFormat(u"Added by test"_ustr));
+    CPPUNIT_ASSERT_EQUAL(aInstalled, lcl_readFile(lcl_getInstalledStylesURL()));
+
+    osl::File::remove(lcl_getUserStylesURL());
+    ScGlobal::ResetAutoFormat();
+}
+
+CPPUNIT_TEST_FIXTURE(ScUiCalcTest2, testBrokenAutoFormatInProfile)
+{
+    // GIVEN a file with table styles in the profile that breaks off in the middle
+    osl::File::remove(lcl_getUserStylesURL());
+    ScGlobal::ResetAutoFormat();
+    const size_t nInstalled = ScGlobal::GetOrCreateAutoFormat()->size();
+    CPPUNIT_ASSERT(ScGlobal::GetOrCreateAutoFormat()->Save());
+    const OString aSaved = lcl_readFile(lcl_getUserStylesURL());
+    {
+        SvFileStream aStream(lcl_getUserStylesURL(), StreamMode::WRITE | StreamMode::TRUNC);
+        aStream.WriteOString(aSaved.subView(0, aSaved.getLength() / 2));
+    }
+
+    // WHEN the styles are loaded
+    ScGlobal::ResetAutoFormat();
+
+    // THEN they are the installed ones, each of them once
+    CPPUNIT_ASSERT_EQUAL(nInstalled, ScGlobal::GetOrCreateAutoFormat()->size());
+
+    osl::File::remove(lcl_getUserStylesURL());
+    ScGlobal::ResetAutoFormat();
 }
 
 CPPUNIT_PLUGIN_IMPLEMENT();
