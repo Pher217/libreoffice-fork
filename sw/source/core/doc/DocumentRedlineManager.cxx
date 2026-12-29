@@ -1359,6 +1359,9 @@ void DocumentRedlineManager::SetRedlineFlags( RedlineFlags eMode, SfxRedlineReco
             }
         }
 
+        for (SwRangeRedline* pRedline : maRedlineTable)
+            pRedline->CheckHiddenFormat();
+
         for (sal_uInt16 nLoop = 1; nLoop <= 2; ++nLoop)
             for (size_t i = 0; i < maRedlineTable.size(); )
             {
@@ -1372,6 +1375,9 @@ void DocumentRedlineManager::SetRedlineFlags( RedlineFlags eMode, SfxRedlineReco
                 if (it != maRedlineTable.end())
                     i = it - maRedlineTable.begin() + 1;
             }
+
+        for (SwRangeRedline* pRedline : maRedlineTable)
+            pRedline->RememberHiddenFormat();
 
         //SwRangeRedline::MoveFromSection routinely changes
         //the keys that mpRedlineTable is sorted by

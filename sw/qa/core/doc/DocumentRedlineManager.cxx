@@ -16,9 +16,12 @@
 #include <com/sun/star/text/XTextTablesSupplier.hpp>
 #include <com/sun/star/text/XTextViewCursorSupplier.hpp>
 
+#include <editeng/adjustitem.hxx>
+#include <editeng/formatbreakitem.hxx>
 #include <editeng/wghtitem.hxx>
 #include <comphelper/scopeguard.hxx>
 #include <comphelper/propertyvalue.hxx>
+#include <svl/itemiter.hxx>
 
 #include <IDocumentContentOperations.hxx>
 #include <IDocumentRedlineAccess.hxx>
@@ -27,6 +30,9 @@
 #include <redline.hxx>
 #include <view.hxx>
 #include <wrtsh.hxx>
+#include <viewopt.hxx>
+#include <paratr.hxx>
+#include <hintids.hxx>
 #include <swmodule.hxx>
 #include <strings.hrc>
 #include <fchrfmt.hxx>
@@ -1164,17 +1170,56 @@ protected:
         SwModule::get()->SetRedlineAuthor(rAuthor);
     }
 
-    /// The text with footnotes, frames, tables and paragraph styles, and all tracked changes.
+    void stopRecording()
+    {
+        IDocumentRedlineAccess& rIDRA = getSwDoc()->getIDocumentRedlineAccess();
+        rIDRA.SetRedlineFlags(rIDRA.GetRedlineFlags() & ~RedlineFlags::On);
+    }
+
+    /// The style and the direct formatting of a paragraph.
+    static OUString getFormat(const SwTextNode& rNode, std::vector<OUString>& rLists)
+    {
+        OUStringBuffer aRet(rNode.GetTextColl()->GetName().toString());
+        std::set<sal_uInt16> aWhichIds;
+        if (rNode.HasSwAttrSet())
+        {
+            SfxItemIter aIter(*rNode.GetpSwAttrSet());
+            for (const SfxPoolItem* pItem = aIter.GetCurItem(); pItem; pItem = aIter.NextItem())
+                aWhichIds.insert(pItem->Which());
+        }
+        // these are not visible to the user
+        for (sal_uInt16 nWhich : std::initializer_list<sal_uInt16>{
+                 RES_CHRATR_RSID, RES_PARATR_RSID, RES_PARATR_LIST_AUTOFMT, RES_FRMATR_STYLE_NAME,
+                 RES_FRMATR_CONDITIONAL_STYLE_NAME })
+            aWhichIds.erase(nWhich);
+        for (sal_uInt16 nWhich : aWhichIds)
+            aRet.append("," + OUString::number(nWhich));
+        const SwAttrSet& rSet = rNode.GetSwAttrSet();
+        aRet.append(";adjust" + OUString::number(int(rSet.GetAdjust().GetAdjust())) + ";break"
+                    + OUString::number(int(rSet.Get(RES_BREAK).GetBreak())) + ";outline"
+                    + OUString::number(rNode.GetAttrOutlineLevel()));
+        if (rNode.IsInList())
+        {
+            auto it = std::find(rLists.begin(), rLists.end(), rNode.GetListId());
+            if (it == rLists.end())
+                it = rLists.insert(it, rNode.GetListId());
+            aRet.append(";list" + OUString::number(it - rLists.begin()) + "/"
+                        + OUString::number(rNode.GetActualListLevel()));
+        }
+        return aRet.makeStringAndClear();
+    }
+
+    /// The text with footnotes, frames, tables and paragraph formats, and all tracked changes.
     OUString getContent()
     {
         const SwNodes& rNodes = getSwDoc()->GetNodes();
         const SwNodeOffset nBody = rNodes.GetEndOfContent().StartOfSectionIndex();
         OUStringBuffer aRet;
+        std::vector<OUString> aLists;
         for (SwNodeOffset n(0); n < rNodes.GetEndOfContent().GetIndex(); ++n)
         {
             if (const SwTextNode* pTextNode = rNodes[n]->GetTextNode())
-                aRet.append(pTextNode->GetText() + "(" + pTextNode->GetTextColl()->GetName().toString()
-                            + ")");
+                aRet.append(pTextNode->GetText() + "(" + getFormat(*pTextNode, aLists) + ")");
             else if (rNodes[n]->IsTableNode() || rNodes[n]->IsSectionNode())
                 aRet.append("[");
         }
@@ -1189,28 +1234,63 @@ protected:
         return aRet.makeStringAndClear();
     }
 
-    /// Deletes the selection as Bob, saves, and compares. With bReload, also what is in the file.
-    void deleteAndSave(bool bReload = true)
+    /// Deletes the selection as Bob.
+    void deleteTracked()
     {
-        const OUString aInserted = getContent();
         setAuthor(u"Bob"_ustr);
         dispatchCommand(mxComponent, u".uno:Delete"_ustr, {});
-        const OUString aDeleted = getContent();
-        CPPUNIT_ASSERT(aDeleted.indexOf("Bob") != -1);
+        CPPUNIT_ASSERT(getContent().indexOf("Bob") != -1);
+    }
+
+    /// Saves in all formats, and compares.
+    void checkSave()
+    {
+        const OUString aBefore = getContent();
         for (TestFilter eFilter : { TestFilter::DOCX, TestFilter::DOC, TestFilter::RTF,
                                     TestFilter::PDF_WRITER, TestFilter::ODT, TestFilter::ODT })
         {
             save(eFilter);
-            CPPUNIT_ASSERT_EQUAL(aDeleted, getContent());
+            CPPUNIT_ASSERT_EQUAL(aBefore, getContent());
         }
+    }
+
+    /// Deletes the selection as Bob, saves, and compares. Then the same with what is in the file.
+    void deleteAndSave()
+    {
+        const OUString aInserted = getContent();
+        deleteTracked();
+        const OUString aDeleted = getContent();
+        checkSave();
         dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
         CPPUNIT_ASSERT_EQUAL(aInserted, getContent());
         dispatchCommand(mxComponent, u".uno:Redo"_ustr, {});
         CPPUNIT_ASSERT_EQUAL(aDeleted, getContent());
-        if (!bReload)
-            return;
         saveAndReload(TestFilter::ODT);
         CPPUNIT_ASSERT_EQUAL(aDeleted, getContent());
+    }
+
+    /// Selects from the position in the first paragraph to the one in the second.
+    void selectText(sal_Int32 nFirst, sal_Int32 nSecond)
+    {
+        const SwNodes& rNodes = getSwDoc()->GetNodes();
+        const SwNodeOffset nBody = rNodes.GetEndOfContent().StartOfSectionIndex();
+        SwPaM* pCursor = m_pWrtShell->GetCursor();
+        pCursor->DeleteMark();
+        pCursor->SetMark();
+        pCursor->GetMark()->Assign(nBody + 1);
+        pCursor->GetMark()->SetContent(nFirst);
+        pCursor->GetPoint()->Assign(nBody + 2);
+        pCursor->GetPoint()->SetContent(nSecond);
+    }
+
+    /// Two paragraphs, and the cursor is in the second.
+    void createTwoParagraphs(const OUString& rFirst, const OUString& rSecond)
+    {
+        createSwDoc();
+        m_pWrtShell = getSwDocShell()->GetWrtShell();
+        m_pWrtShell->Insert(rFirst);
+        m_pWrtShell->SplitNode();
+        m_pWrtShell->Insert(rSecond);
     }
 
     /// A line, and behind it a table of Alice with rBehind in the paragraph behind the table.
@@ -1303,7 +1383,7 @@ CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testChangeInFootnote)
     // Without the accompanying fix in place, this test would have failed: the text of the footnote
     // was not a tracked change anymore.
     m_pWrtShell->SelAll();
-    deleteAndSave(/*bReload=*/false);
+    deleteAndSave();
 }
 
 CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testLineAndParagraphEndOfOtherAuthors)
@@ -1378,7 +1458,104 @@ CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testChangesInFootnotesAndTrackedTabl
     // behind it were there twice.
     m_pWrtShell->SttEndDoc(/*bStt=*/true);
     m_pWrtShell->SelAll();
-    deleteAndSave(/*bReload=*/false);
+    deleteAndSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testLineOfOtherAuthorInFrontOfHeading)
+{
+    // GIVEN a line of Alice in front of another one. Bob deletes it with its paragraph end, and
+    // makes the next one a heading:
+    createTwoParagraphs(u""_ustr, u"title"_ustr);
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u"line"_ustr);
+    selectText(0, 0);
+    deleteTracked();
+    stopRecording();
+    m_pWrtShell->GetCursor()->DeleteMark();
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    m_pWrtShell->SetTextFormatColl(
+        m_pWrtShell->GetTextCollFromPool(SwPoolFormatId::COLL_HEADLINE1));
+
+    // WHEN the document is saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: "line" was a heading.
+    checkSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testPageBreakOfOtherAuthor)
+{
+    // GIVEN a line, and behind it a paragraph of Alice that starts on a new page:
+    createSwDoc();
+    m_pWrtShell = getSwDocShell()->GetWrtShell();
+    m_pWrtShell->Insert(u"first"_ustr);
+    m_pWrtShell->SplitNode();
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u"second"_ustr);
+    SvxFormatBreakItem aBreak(SvxBreak::PageBefore, RES_BREAK);
+    m_pWrtShell->SetAttrItem(aBreak);
+    m_pWrtShell->SplitNode();
+    m_pWrtShell->Insert(u"third"_ustr);
+
+    // WHEN another author deletes the whole text, and the document is saved, THEN it does not
+    // change.
+    // Without the accompanying fix in place, this test would have failed: the first line also
+    // started on a new page.
+    // Not compared with the file: the hidden copy of the first line, which is written into it, has
+    // the page break, too. That has always been so.
+    m_pWrtShell->SelAll();
+    deleteTracked();
+    checkSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testListItemWithTextOfOtherAuthor)
+{
+    // GIVEN a list item where Alice added a word, and a line behind it that is not in the list. Bob
+    // deletes the item with its paragraph end:
+    createTwoParagraphs(u"item"_ustr, u"line"_ustr);
+    m_pWrtShell->SttEndDoc(/*bStt=*/true);
+    dispatchCommand(mxComponent, u".uno:DefaultNumbering"_ustr, {});
+    m_pWrtShell->EndPara();
+    setAuthor(u"Alice"_ustr);
+    m_pWrtShell->Insert(u" word"_ustr);
+    selectText(0, 0);
+    deleteTracked();
+    stopRecording();
+    m_pWrtShell->GetCursor()->DeleteMark();
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    m_pWrtShell->DelNumRules();
+    CPPUNIT_ASSERT(getContent().indexOf(";list") != -1);
+
+    // WHEN the document is saved, THEN it does not change.
+    // Without the accompanying fix in place, this test would have failed: the item was not in the
+    // list anymore.
+    checkSave();
+}
+
+CPPUNIT_TEST_FIXTURE(SaveTrackedDeleteTest, testFormatWhileInMargin)
+{
+    // GIVEN a tracked deletion of a line, while deletions are shown in the margin:
+    createTwoParagraphs(u"first"_ustr, u"second"_ustr);
+    selectText(0, 0);
+    deleteTracked();
+    stopRecording();
+    m_pWrtShell->GetCursor()->DeleteMark();
+    dispatchCommand(mxComponent, u".uno:ShowChangesInMargin"_ustr, {});
+    comphelper::ScopeGuard g([this] {
+        if (m_pWrtShell->GetViewOptions()->IsShowChangesInMargin())
+            dispatchCommand(mxComponent, u".uno:ShowChangesInMargin"_ustr, {});
+    });
+
+    // WHEN the user centers the paragraph that is left, the document is saved, and deletions are
+    // shown in the text again:
+    m_pWrtShell->SttEndDoc(/*bStt=*/false);
+    dispatchCommand(mxComponent, u".uno:CenterPara"_ustr, {});
+    save(TestFilter::ODT);
+    dispatchCommand(mxComponent, u".uno:ShowChangesInMargin"_ustr, {});
+
+    // THEN that is not replaced by the formatting from before. (It can still be at the wrong one of
+    // both paragraphs.)
+    const OUString aCentered(";adjust" + OUString::number(int(SvxAdjust::Center)));
+    CPPUNIT_ASSERT(getContent().indexOf(aCentered) != -1);
 }
 }
 

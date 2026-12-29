@@ -1921,10 +1921,85 @@ static void lcl_storeAnnotationMarks(SwDoc& rDoc, const SwPosition* pStart, cons
     }
 }
 
+/// The style and the direct formatting of a paragraph.
+class SwRedlineParaFormat
+{
+    SwFormatColl* m_pColl;
+    SwAttrSet m_aAttrs;
+
+public:
+    explicit SwRedlineParaFormat(const SwTextNode& rNode)
+        : m_pColl(rNode.GetFormatColl())
+        , m_aAttrs(const_cast<SwDoc&>(rNode.GetDoc()).GetAttrPool(), aTextNodeSetRange)
+    {
+        if (rNode.HasSwAttrSet())
+            m_aAttrs.Put(*rNode.GetpSwAttrSet());
+    }
+
+    /// Keep the page break of rNode, instead of the own one.
+    void SetBreak(const SwTextNode& rNode)
+    {
+        m_aAttrs.ClearItem(RES_PAGEDESC);
+        m_aAttrs.ClearItem(RES_BREAK);
+        if (const SwFormatPageDesc* pItem = rNode.GetSwAttrSet().GetItemIfSet(RES_PAGEDESC, false))
+            m_aAttrs.Put(*pItem);
+        if (const SvxFormatBreakItem* pItem = rNode.GetSwAttrSet().GetItemIfSet(RES_BREAK, false))
+            m_aAttrs.Put(*pItem);
+    }
+
+    bool IsFormatOf(const SwTextNode& rNode) const
+    {
+        const SwRedlineParaFormat aOther(rNode);
+        return m_pColl == aOther.m_pColl && m_aAttrs == aOther.m_aAttrs;
+    }
+
+    void SetTo(SwTextNode& rNode) const
+    {
+        if (IsFormatOf(rNode))
+            return;
+        rNode.ResetAllAttr();
+        if (rNode.GetDoc().GetTextFormatColls()->IsAlive(static_cast<SwTextFormatColl*>(m_pColl)))
+            rNode.ChgFormatColl(m_pColl);
+        rNode.SetAttr(m_aAttrs);
+    }
+};
+
+/** Hiding a deletion joins the first and the last paragraph of it, so one of them loses its format.
+    This remembers both, and puts them back, but only if the joined paragraph is as it was then: the
+    user can work with the document while deletions are shown in the margin. */
+struct SwRedlineHiddenFormats
+{
+    std::optional<SwRedlineParaFormat> m_oFirst;
+    std::optional<SwRedlineParaFormat> m_oLast;
+    std::optional<SwRedlineParaFormat> m_oJoined;
+    /// not yet hidden completely
+    bool m_bNew = false;
+    bool m_bUnchanged = false;
+};
+
+void SwRangeRedline::RememberHiddenFormat()
+{
+    if (!m_oContentSect || !m_pHiddenFormats || !m_pHiddenFormats->m_bNew)
+        return;
+    m_pHiddenFormats->m_bNew = false;
+    if (const SwTextNode* pNode = GetPoint()->GetNode().GetTextNode())
+        m_pHiddenFormats->m_oJoined.emplace(*pNode);
+}
+
+void SwRangeRedline::CheckHiddenFormat()
+{
+    if (!m_oContentSect || !m_pHiddenFormats)
+        return;
+    const std::optional<SwRedlineParaFormat>& rJoined = m_pHiddenFormats->m_oJoined;
+    const SwTextNode* pNode = GetPoint()->GetNode().GetTextNode();
+    m_pHiddenFormats->m_bUnchanged = rJoined ? pNode && rJoined->IsFormatOf(*pNode) : !pNode;
+}
+
 void SwRangeRedline::MoveToSection()
 {
     if( !m_oContentSect )
     {
+        m_pHiddenFormats = std::make_shared<SwRedlineHiddenFormats>();
         auto [pStart, pEnd] = StartEnd(); // SwPosition*
 
         SwDoc& rDoc = GetDoc();
@@ -2039,6 +2114,17 @@ void SwRangeRedline::CopyToSection()
     SwStartNode* pSttNd;
     SwDoc& rDoc = GetDoc();
     SwNodes& rNds = rDoc.GetNodes();
+
+    m_pHiddenFormats = std::make_shared<SwRedlineHiddenFormats>();
+    m_pHiddenFormats->m_bNew = true;
+    const SwTextNode* pFirstNd = pStart->GetNode().GetTextNode();
+    // if it ends in front of a table or section, the paragraph before that
+    const SwTextNode* pLastNd
+        = rNds[pEnd->GetNodeIndex() - SwNodeOffset(pCEndNd ? 0 : 1)]->GetTextNode();
+    if( pFirstNd && ( pFirstNd != pLastNd || !pCEndNd ) )
+        m_pHiddenFormats->m_oFirst.emplace( *pFirstNd );
+    if( pLastNd && pFirstNd != pLastNd )
+        m_pHiddenFormats->m_oLast.emplace( *pLastNd );
 
     bool bSaveCopyFlag = rDoc.IsCopyIsMove(),
          bSaveRdlMoveFlg = rDoc.getIDocumentRedlineAccess().IsRedlineMove();
@@ -2156,6 +2242,12 @@ void SwRangeRedline::DelCopyOfSection()
                             = rNodes[rSect.EndOfSectionIndex() - 1]->GetTextNode();
                         if( pLast && pCEndNd->IsTextNode() )
                             pCEndNd->GetTextNode()->CopyCollFormat( *pLast );
+                        if( pRedl->m_pHiddenFormats && m_pHiddenFormats )
+                        {
+                            pRedl->m_pHiddenFormats->m_oLast.reset();
+                            if( m_pHiddenFormats->m_oLast )
+                                pRedl->m_pHiddenFormats->m_oLast.emplace( *m_pHiddenFormats->m_oLast );
+                        }
                     }
                 }
                 if( *pBound == *pEnd )
@@ -2249,39 +2341,6 @@ void SwRangeRedline::DelCopyOfSection()
     DeleteMark();
 }
 
-namespace
-{
-/// Keeps the style and the direct formatting of a paragraph.
-class lcl_ParaFormat
-{
-    SwFormatColl* m_pColl;
-    SwAttrSet m_aAttrs;
-
-public:
-    explicit lcl_ParaFormat(const SwTextNode& rNode)
-        : m_pColl(rNode.GetFormatColl())
-        , m_aAttrs(const_cast<SwDoc&>(rNode.GetDoc()).GetAttrPool(), aTextNodeSetRange)
-    {
-        if (rNode.HasSwAttrSet())
-            m_aAttrs.Put(*rNode.GetpSwAttrSet());
-        // Joining and splitting paragraphs already handles these.
-        m_aAttrs.ClearItem(RES_PAGEDESC);
-        m_aAttrs.ClearItem(RES_BREAK);
-    }
-
-    void Set(SwContentNode& rNode)
-    {
-        if (const SwFormatPageDesc* pItem = rNode.GetSwAttrSet().GetItemIfSet(RES_PAGEDESC, false))
-            m_aAttrs.Put(*pItem);
-        if (const SvxFormatBreakItem* pItem = rNode.GetSwAttrSet().GetItemIfSet(RES_BREAK, false))
-            m_aAttrs.Put(*pItem);
-        rNode.ResetAllAttr();
-        rNode.ChgFormatColl(m_pColl);
-        rNode.SetAttr(m_aAttrs);
-    }
-};
-}
-
 void SwRangeRedline::MoveFromSection(size_t nMyPos)
 {
     if( m_oContentSect )
@@ -2344,18 +2403,25 @@ void SwRangeRedline::MoveFromSection(size_t nMyPos)
             SwNodeIndex aNdIdx( GetPoint()->GetNode(), -1 );
             const sal_Int32 nPos = GetPoint()->GetContentIndex();
 
-            // If the change starts with a whole paragraph, moving it in front of the paragraph
-            // behind the change would give one of them the style and attributes of the other one.
-            // The last paragraph of the section has the format of the one that the change ends in.
-            std::optional<lcl_ParaFormat> oFirstFormat, oLastFormat;
+            // Moving the content back would give the first and the last paragraph the same format.
+            // For a change from a file, the paragraphs in the section have the right ones.
+            std::optional<SwRedlineParaFormat> oFirstFormat, oLastFormat;
             const SwTextNode* pFirstNd = aPam.GetMark()->GetNode().GetTextNode();
             const SwTextNode* pLastNd = aPam.GetPoint()->GetNode().GetTextNode();
-            if( pFirstNd && pLastNd && pFirstNd != pLastNd && !nPos
-                && GetPoint()->GetNode().IsTextNode() )
+            if( m_pHiddenFormats )
+            {
+                if( m_pHiddenFormats->m_bUnchanged && m_pHiddenFormats->m_oFirst )
+                    oFirstFormat.emplace( *m_pHiddenFormats->m_oFirst );
+                if( m_pHiddenFormats->m_bUnchanged && m_pHiddenFormats->m_oLast )
+                    oLastFormat.emplace( *m_pHiddenFormats->m_oLast );
+            }
+            else if( pFirstNd && pLastNd && pFirstNd != pLastNd
+                     && GetPoint()->GetNode().IsTextNode() )
             {
                 oFirstFormat.emplace( *pFirstNd );
                 oLastFormat.emplace( *pLastNd );
             }
+            const bool bFromFile = !m_pHiddenFormats;
 
             SwPosition aPos( *GetPoint() );
             if( m_bDelLastPara && *aPam.GetPoint() == *aPam.GetMark() )
@@ -2380,10 +2446,15 @@ void SwRangeRedline::MoveFromSection(size_t nMyPos)
             pCNd = GetMark()->GetNode().GetContentNode();
             if( pCNd )
                 GetMark()->SetContent( nPos );
-            if( oFirstFormat && pCNd )
-                oFirstFormat->Set( *pCNd );
-            if( oLastFormat && GetPointContentNode() )
-                oLastFormat->Set( *GetPointContentNode() );
+            for( auto [pFormat, pNode] : { std::pair( &oFirstFormat, pCNd ),
+                                           std::pair( &oLastFormat, GetPointContentNode() ) } )
+            {
+                if( !*pFormat || !pNode || !pNode->IsTextNode() )
+                    continue;
+                if( bFromFile )
+                    (*pFormat)->SetBreak( *pNode->GetTextNode() );
+                (*pFormat)->SetTo( *pNode->GetTextNode() );
+            }
 
             if( m_bDelLastPara )
             {
@@ -2394,7 +2465,7 @@ void SwRangeRedline::MoveFromSection(size_t nMyPos)
             else if( pColl )
                 pCNd = GetPointContentNode();
 
-            if( pColl && pCNd )
+            if( pColl && pCNd && !oLastFormat )
                 pCNd->ChgFormatColl( pColl );
         }
 
@@ -2411,6 +2482,7 @@ void SwRangeRedline::MoveFromSection(size_t nMyPos)
             rDoc.getIDocumentContentOperations().DeleteSection( &m_oContentSect->GetNode() );
         }
         m_oContentSect.reset();
+        m_pHiddenFormats.reset();
 
         // adjustment of redline table positions must take start and
         // end into account, not point and mark.
@@ -2430,6 +2502,8 @@ void SwRangeRedline::SetContentIdx( const SwNodeIndex& rIdx )
     {
         m_oContentSect = rIdx;
         m_bIsVisible = false;
+        if( !GetDoc().IsInXMLImport() )
+            m_pHiddenFormats = std::make_shared<SwRedlineHiddenFormats>();
     }
     else
     {
@@ -2443,6 +2517,7 @@ void SwRangeRedline::ClearContentIdx()
     if( m_oContentSect )
     {
         m_oContentSect.reset();
+        m_pHiddenFormats.reset();
     }
     else
     {

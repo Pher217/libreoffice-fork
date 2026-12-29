@@ -165,6 +165,8 @@ public:
     void dumpAsXml(xmlTextWriterPtr pWriter) const;
 };
 
+struct SwRedlineHiddenFormats;
+
 class SAL_DLLPUBLIC_RTTI SwRangeRedline final : public SwPaM, public ISwContentIndexOwner
 {
     SwRedlineData* m_pRedlineData;
@@ -173,6 +175,7 @@ class SAL_DLLPUBLIC_RTTI SwRangeRedline final : public SwPaM, public ISwContentI
     sal_uInt32 m_nId;
     bool m_bDelLastPara : 1;
     bool m_bIsVisible : 1;
+    std::shared_ptr<SwRedlineHiddenFormats> m_pHiddenFormats;
 
     void MoveToSection();
     void CopyToSection();
@@ -204,6 +207,10 @@ public:
     const SwNodeIndex* GetContentIdx() const { return m_oContentSect ? &*m_oContentSect : nullptr; }
     // For Undo.
     void SetContentIdx( const SwNodeIndex& );
+    /// For SetRedlineFlags(), after hiding everything: remember the paragraph this one is at now.
+    void RememberHiddenFormat();
+    /// For SetRedlineFlags(), before showing everything: is that paragraph still as it was?
+    void CheckHiddenFormat();
     void ClearContentIdx();
 
     bool IsVisible() const { return m_bIsVisible; }
