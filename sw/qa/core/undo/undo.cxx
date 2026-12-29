@@ -14,6 +14,7 @@
 #include <com/sun/star/text/XTextContent.hpp>
 
 #include <comphelper/propertyvalue.hxx>
+#include <comphelper/scopeguard.hxx>
 #include <comphelper/sequenceashashmap.hxx>
 #include <editeng/lrspitem.hxx>
 #include <sfx2/linkmgr.hxx>
@@ -813,6 +814,47 @@ CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testPasteSectionWithTableIntoFootnote)
     CPPUNIT_ASSERT_EQUAL(u"notefront/cell////behind/end/"_ustr, aText);
     dispatchCommand(mxComponent, u".uno:Undo"_ustr, {});
     CPPUNIT_ASSERT_EQUAL(nNodes, rNodes.Count());
+}
+
+CPPUNIT_TEST_FIXTURE(SwCoreUndoTest, testPasteSectionBehindFirstLine)
+{
+    // GIVEN a copied section that starts with a table, and a document with one line, and an empty
+    // paragraph behind it:
+    createSwDoc();
+    SwWrtShell* pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"section"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->EndPara(/*bSelect=*/true);
+    dispatchCommand(mxComponent, u".uno:InsertSection"_ustr,
+                    { comphelper::makePropertyValue(u"RegionName"_ustr, u"Mine"_ustr) });
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->InsertTable(SwInsertTableOptions(SwInsertTableFlags::NONE, 0), /*nRows=*/1,
+                           /*nCols=*/1);
+    for (int i = 0; i < 3; ++i)
+        pWrtShell->SelAll();
+    dispatchCommand(mxComponent, u".uno:Copy"_ustr, {});
+    uno::Reference<lang::XComponent> xSource = mxComponent;
+    comphelper::ScopeGuard g([&xSource] { xSource->dispose(); });
+    mxComponent.clear();
+    createSwDoc();
+    pWrtShell = getSwDocShell()->GetWrtShell();
+    pWrtShell->Insert(u"line"_ustr);
+    pWrtShell->SplitNode();
+    pWrtShell->SttEndDoc(/*bStt=*/true);
+    pWrtShell->EndPara();
+
+    // WHEN the section is pasted at the end of the line:
+    dispatchCommand(mxComponent, u".uno:Paste"_ustr, {});
+
+    // THEN the empty paragraph is still there.
+    // Without the accompanying fix in place, this test would have failed: it was deleted, and the
+    // document ended with the section.
+    const SwNodes& rNodes = getSwDoc()->GetNodes();
+    const SwNodeOffset nLast = rNodes.GetEndOfContent().GetIndex() - 1;
+    CPPUNIT_ASSERT(rNodes[rNodes.GetEndOfContent().StartOfSectionIndex() + 2]->IsSectionNode());
+    CPPUNIT_ASSERT(rNodes[nLast]->IsTextNode());
+    CPPUNIT_ASSERT(!rNodes[nLast]->FindSectionNode());
 }
 
 CPPUNIT_PLUGIN_IMPLEMENT();

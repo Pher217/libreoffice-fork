@@ -240,3 +240,5 @@ sw/source/core/unocore/unoframe.cxx
 sw/source/core/unocore/unoredline.cxx
 sw/source/core/unocore/unoredlines.cxx
 sw/source/core/unocore/unostyle.cxx
+# Writer: paste a section behind the first line. The test is in undo.cxx above.
+sw/source/core/frmedt/fecopy.cxx
