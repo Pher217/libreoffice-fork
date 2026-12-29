@@ -280,7 +280,9 @@ void UnoUndoRecorder::finish()
                               maDerivedBefore.end());
         for (const rtl::Reference<SdrObject>& rObject : maDerivedBefore)
         {
-            if (!rObject->IsInserted())
+            // Its slide may have been deleted, which has an action of its own.
+            const SdrPage* pPage = rObject->getSdrPageFromSdrObject();
+            if (!rObject->IsInserted() || !pPage || !pPage->IsInserted())
                 continue;
             if (auto pTable = dynamic_cast<sdr::table::SdrTableObj*>(rObject.get()))
                 layoutAnew(*pTable);

@@ -1001,6 +1001,38 @@ CPPUNIT_TEST_FIXTURE(SvdrawTest, testUnoUndoManagerGone)
     }
     CPPUNIT_ASSERT(!aModel.GetUnoUndoRecorder());
 }
+
+CPPUNIT_TEST_FIXTURE(SvdrawTest, testUnoUndoOfDeletedPage)
+{
+    // Given a step of changes over UNO that puts an object into a page and deletes that page, then
+    // the step has these two actions, and none that would show the page while it is not there.
+    SdrModel aModel(nullptr, nullptr, true);
+    SfxUndoManager aManager;
+    aModel.SetSdrUndoManager(&aManager);
+    for (sal_uInt16 i = 0; i < 2; ++i)
+        aModel.InsertPage(rtl::Reference<SdrPage>(new SdrPage(aModel, false)).get(), i);
+    const auto record = [&](bool bRecord) {
+        svx::UnoUndoRecorder::set(aModel, bRecord, [&] {
+            return std::make_unique<svx::UnoUndoRecorder>(aModel, aManager);
+        });
+    };
+
+    aManager.EnterListAction(u"x"_ustr, OUString(), 0, ViewShellId(-1));
+    record(true);
+    rtl::Reference<SdrPage> pPage = aModel.GetPage(1);
+    rtl::Reference<SdrRectObj> pObject
+        = new SdrRectObj(aModel, tools::Rectangle(Point(), Size(100, 100)));
+    pPage->NbcInsertObject(pObject.get());
+    svx::UnoUndoRecorder::get(aModel)->objectInserted(*pObject);
+    aModel.AddUndo(aModel.GetSdrUndoFactory().CreateUndoDeletePage(*pPage));
+    aModel.RemovePage(1);
+    record(false);
+    CPPUNIT_ASSERT_EQUAL(size_t(2), aManager.GetUndoActionCount());
+    aManager.LeaveListAction();
+
+    aManager.Clear();
+    aModel.SetSdrUndoManager(nullptr);
+}
 }
 
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */
