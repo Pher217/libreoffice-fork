@@ -828,7 +828,8 @@ SvxLinguTabPage::SvxLinguTabPage(weld::Container* pPage, weld::DialogController*
     m_xLinguOptionsCLB->connect_row_activated(LINK(this, SvxLinguTabPage, BoxDoubleClickHdl_Impl));
 
     m_xMoreDictsLink->connect_activate_link(LINK(this, SvxLinguTabPage, OnLinkClick));
-    if (officecfg::Office::Security::Hyperlinks::Open::get() == SvtExtendedSecurityOptions::OPEN_NEVER)
+    if (officecfg::Office::Security::Hyperlinks::Open::get() == SvtExtendedSecurityOptions::OPEN_NEVER
+        || !AdditionsDialogHelper::IsAvailable())
         m_xMoreDictsBox->hide();
 
     if (comphelper::LibreOfficeKit::isActive())
@@ -1534,7 +1535,7 @@ void SvxLinguTabPage::HideModulesGroup()
     m_xLinguModulesFrame->hide();
 
     if (officecfg::Office::Security::Hyperlinks::Open::get() != SvtExtendedSecurityOptions::OPEN_NEVER &&
-        !comphelper::LibreOfficeKit::isActive())
+        !comphelper::LibreOfficeKit::isActive() && AdditionsDialogHelper::IsAvailable())
     {
         m_xMoreDictsBox->show();
     }
@@ -1581,7 +1582,8 @@ SvxEditModulesDlg::SvxEditModulesDlg(weld::Window* pParent, SvxLinguData_Impl& r
     m_xPrioDownPB->set_sensitive( false );
 
     m_xMoreDictsLink->connect_activate_link(LINK(this, SvxEditModulesDlg, OnLinkClick));
-    if (officecfg::Office::Security::Hyperlinks::Open::get() == SvtExtendedSecurityOptions::OPEN_NEVER)
+    if (officecfg::Office::Security::Hyperlinks::Open::get() == SvtExtendedSecurityOptions::OPEN_NEVER
+        || !AdditionsDialogHelper::IsAvailable())
         m_xMoreDictsLink->hide();
 
     // set that we want the checkbox shown if spellchecking is available

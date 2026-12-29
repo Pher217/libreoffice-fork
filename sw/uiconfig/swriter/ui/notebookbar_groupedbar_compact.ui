@@ -1978,13 +1978,6 @@
       </object>
     </child>
     <child>
-      <object class="GtkMenuItem" id="MenuLanguage-MoreDictionaries">
-        <property name="visible">True</property>
-        <property name="can_focus">False</property>
-        <property name="action_name">.uno:MoreDictionaries</property>
-      </object>
-    </child>
-    <child>
       <object class="GtkSeparatorMenuItem" id="MenuLanguage-separator1">
         <property name="visible">True</property>
         <property name="can_focus">False</property>
@@ -2673,16 +2666,6 @@
         <property name="can_focus">False</property>
         <property name="action_name">.uno:ThesaurusDialog</property>
       </object>
-    </child>
-    <child>
-      <object class="GtkMenuItem" id="MenuReview-MoreDictionaries">
-        <property name="visible">True</property>
-        <property name="can_focus">False</property>
-        <property name="action_name">.uno:MoreDictionaries</property>
-      </object>
-      <packing>
-        <property name="bottom_attach">0</property>
-      </packing>
     </child>
     <child>
       <object class="GtkSeparatorMenuItem" id="MenuReview-separator1">

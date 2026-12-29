@@ -17,6 +17,8 @@ class SFX2_DLLPUBLIC AdditionsDialogHelper
 public:
     AdditionsDialogHelper() = delete;
 
+    /// Whether there is a server to load the lists from. Without one, nothing may offer the dialog.
+    static bool IsAvailable();
     static void RunAdditionsDialog(weld::Window* pParent, const OUString& rAdditionsTag);
 };
 

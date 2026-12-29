@@ -40,7 +40,6 @@
 #include <i18nlangtag/languagetag.hxx>
 #include <sfx2/app.hxx> //SfxApplication::loadBrandSvg
 #include <strings.hrc>
-#include <svtools/langhelp.hxx>
 #include <unotools/bootstrap.hxx> //utl::Bootstrap::getBuildIdData
 #include <unotools/configmgr.hxx> //ConfigManager::
 
@@ -67,7 +66,7 @@ AboutDialog::AboutDialog(weld::Window* pParent)
     , m_pAboutImage(m_xBuilder->weld_image(u"imAbout"_ustr))
     , m_pVersionLabel(m_xBuilder->weld_label(u"lbVersionString"_ustr))
     , m_pBuildCaption(m_xBuilder->weld_label(u"lbBuild"_ustr))
-    , m_pBuildLabel(m_xBuilder->weld_link_button(u"lbBuildString"_ustr))
+    , m_pBuildLabel(m_xBuilder->weld_label(u"lbBuildString"_ustr))
     , m_pEnvLabel(m_xBuilder->weld_label(u"lbEnvString"_ustr))
     , m_pUILabel(m_xBuilder->weld_label(u"lbUIString"_ustr))
     , m_pLocaleLabel(m_xBuilder->weld_label(u"lbLocaleString"_ustr))
@@ -81,7 +80,6 @@ AboutDialog::AboutDialog(weld::Window* pParent)
     if (IsStringValidGitHash(sbuildId))
     {
         const tools::Long nMaxChar = 25;
-        m_pBuildLabel->set_uri("https://git.libreoffice.org/core/commit/" + sbuildId);
         m_pBuildLabel->set_label(
             sbuildId.getLength() > nMaxChar
                 ? sbuildId.replaceAt(nMaxChar, sbuildId.getLength() - nMaxChar, u"...")
@@ -129,14 +127,13 @@ AboutDialog::AboutDialog(weld::Window* pParent)
     // Links
     m_pCreditsButton->set_uri(officecfg::Office::Common::Menus::CreditsURL::get());
 
-    OUString sURL(officecfg::Office::Common::Help::StartCenter::InfoURL::get());
-    localizeWebserviceURI(sURL);
-    m_pWebsiteButton->set_uri(sURL);
+    m_pWebsiteButton->set_uri(officecfg::Office::Common::Help::StartCenter::InfoURL::get());
 
     // See also SID_WHATSNEW in sfx2/source/appl/appserv.cxx
-    sURL = officecfg::Office::Common::Menus::ReleaseNotesURL::get()
-           + "?LOvers=" + utl::ConfigManager::getProductVersion()
-           + "&LOlocale=" + LanguageTag(utl::ConfigManager::getUILocale()).getBcp47();
+    const OUString sURL
+        = officecfg::Office::Common::Menus::ReleaseNotesURL::get()
+          + "?LOvers=" + utl::ConfigManager::getProductVersion()
+          + "&LOlocale=" + LanguageTag(utl::ConfigManager::getUILocale()).getBcp47();
     m_pReleaseNotesButton->set_uri(sURL);
 
     // Handler

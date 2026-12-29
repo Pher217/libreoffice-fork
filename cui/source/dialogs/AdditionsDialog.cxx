@@ -20,6 +20,7 @@
 #include <strings.hrc>
 
 #include <o3tl/test_info.hxx>
+#include <officecfg/Office/ExtensionManager.hxx>
 #include <sal/log.hxx>
 
 #include <com/sun/star/ucb/NameClash.hpp>
@@ -493,8 +494,8 @@ AdditionsDialog::AdditionsDialog(weld::Window* pParent, const OUString& sAdditio
     OUString sEncodedURLPart = INetURLObject::encode(sTag, INetURLObject::PART_PCHAR,
                                                      INetURLObject::EncodeMechanism::All);
 
-    //FIXME: Temporary URL - v0 is not using actual api
-    m_sURL = "https://extensions.libreoffice.org/api/v0/" + sEncodedURLPart + ".json";
+    m_sURL = officecfg::Office::ExtensionManager::ExtensionRepositories::AdditionsLink::get()
+             + "/api/v0/" + sEncodedURLPart + ".json";
 
     m_xExtensionManager
         = deployment::ExtensionManager::get(::comphelper::getProcessComponentContext());

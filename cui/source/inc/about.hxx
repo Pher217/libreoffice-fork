@@ -34,7 +34,7 @@ private:
     std::unique_ptr<weld::Image> m_pAboutImage;
     std::unique_ptr<weld::Label> m_pVersionLabel;
     std::unique_ptr<weld::Label> m_pBuildCaption;
-    std::unique_ptr<weld::LinkButton> m_pBuildLabel;
+    std::unique_ptr<weld::Label> m_pBuildLabel;
     std::unique_ptr<weld::Label> m_pEnvLabel;
     std::unique_ptr<weld::Label> m_pUILabel;
     std::unique_ptr<weld::Label> m_pLocaleLabel;

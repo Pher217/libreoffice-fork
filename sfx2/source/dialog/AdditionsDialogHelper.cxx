@@ -8,10 +8,19 @@
  */
 
 #include <sfx2/AdditionsDialogHelper.hxx>
+#include <officecfg/Office/ExtensionManager.hxx>
 #include <vcl/abstdlg.hxx>
+
+bool AdditionsDialogHelper::IsAvailable()
+{
+    return !officecfg::Office::ExtensionManager::ExtensionRepositories::AdditionsLink::get()
+                .isEmpty();
+}
 
 void AdditionsDialogHelper::RunAdditionsDialog(weld::Window* pParent, const OUString& rAdditionsTag)
 {
+    if (!IsAvailable())
+        return;
     VclAbstractDialogFactory* pFact = VclAbstractDialogFactory::Create();
     VclPtr<AbstractAdditionsDialog> pDialog = pFact->CreateAdditionsDialog(pParent, rAdditionsTag);
     pDialog->StartExecuteAsync(

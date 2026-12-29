@@ -1543,13 +1543,6 @@
       </object>
     </child>
     <child>
-      <object class="GtkMenuItem" id="MenuReview-MoreDictionaries">
-        <property name="visible">True</property>
-        <property name="can-focus">False</property>
-        <property name="action-name">.uno:MoreDictionaries</property>
-      </object>
-    </child>
-    <child>
       <object class="GtkMenuItem" id="MenuReview-AutoCorrect">
         <property name="visible">True</property>
         <property name="can-focus">False</property>

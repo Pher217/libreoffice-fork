@@ -228,7 +228,7 @@ SfxTemplateManagerDlg::SfxTemplateManagerDlg(weld::Window *pParent)
     mxCBApp->set_active(0);
     fillFolderComboBox();
 
-    mxActionBar->set_item_visible(MNI_ACTION_EXTENSIONS, true);
+    mxActionBar->set_item_visible(MNI_ACTION_EXTENSIONS, AdditionsDialogHelper::IsAvailable());
     mxActionBar->set_item_visible(MNI_ACTION_IMPORT, true);
     mxActionBar->set_item_visible(MNI_ACTION_NEW_FOLDER, true);
 

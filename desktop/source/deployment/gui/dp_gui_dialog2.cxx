@@ -292,6 +292,7 @@ ExtMgrDialog::~ExtMgrDialog()
 void ExtMgrDialog::setGetExtensionsURL( const OUString &rURL )
 {
     m_xGetExtensions->set_uri( rURL );
+    m_xGetExtensions->set_visible( !rURL.isEmpty() );
 }
 
 void ExtMgrDialog::addPackageToList( const uno::Reference< deployment::XPackage > &xPackage,

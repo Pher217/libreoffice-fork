@@ -664,8 +664,6 @@
           <menu:menuitem menu:id=".uno:Hyphenate" menu:style="text"/>
           <menu:menuitem menu:id=".uno:ChineseConversion"/>
           <menu:menuitem menu:id=".uno:HangulHanjaConversion"/>
-          <menu:menuseparator/>
-          <menu:menuitem menu:id=".uno:MoreDictionaries"/>
         </menu:menupopup>
       </menu:menu>
       <menu:menuitem menu:id=".uno:WordCountDialog" menu:style="text"/>

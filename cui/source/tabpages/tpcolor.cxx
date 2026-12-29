@@ -156,7 +156,7 @@ SvxColorTabPage::SvxColorTabPage(weld::Container* pPage, weld::DialogController*
     m_xValSetRecentList->set_size_request(aSize.Width(), aSize.Height());
 
     // it is not possible to install color palette extensions in Online or mobile apps
-    if(comphelper::LibreOfficeKit::isActive())
+    if (comphelper::LibreOfficeKit::isActive() || !AdditionsDialogHelper::IsAvailable())
     {
         m_xMoreColors->hide();
     }
