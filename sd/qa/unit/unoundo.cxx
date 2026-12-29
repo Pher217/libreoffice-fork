@@ -10,6 +10,7 @@
 #include "sdmodeltestbase.hxx"
 
 #include <com/sun/star/animations/XAnimationNodeSupplier.hpp>
+#include <com/sun/star/beans/XMultiPropertyStates.hpp>
 #include <com/sun/star/container/XEnumerationAccess.hpp>
 #include <com/sun/star/container/XIdentifierContainer.hpp>
 #include <com/sun/star/container/XIndexContainer.hpp>
@@ -39,6 +40,8 @@
 #include <chrono>
 #include <functional>
 #include <future>
+#include <utility>
+#include <vector>
 
 using namespace css;
 
@@ -636,6 +639,74 @@ CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testMasterBackgroundInDraw)
     CPPUNIT_ASSERT_EQUAL(sal_Int32(0), page(0)->getCount());
     undoManager()->redo();
     CPPUNIT_ASSERT(aAfter == color());
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testObjectWithoutAttributes)
+{
+    // Given an object that has no attributes of its own, before or after the call, then Undo and
+    // Redo work as for any other.
+    check("all attributes removed", [this] {
+        shape(0, 2).queryThrow<beans::XMultiPropertyStates>()->setAllPropertiesToDefault();
+    });
+    check("picture of the slide on its notes", [this] {
+        auto xNotes = page(1).queryThrow<presentation::XPresentationPage>()->getNotesPage();
+        uno::Reference<drawing::XShape> xPicture(xNotes->getByIndex(0), uno::UNO_QUERY_THROW);
+        CPPUNIT_ASSERT_EQUAL(u"com.sun.star.presentation.PageShape"_ustr,
+                             xPicture->getShapeType());
+        xPicture->setPosition({ 1000, 2000 });
+    });
+}
+
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testSceneInGroup)
+{
+    // Given a 3D scene in a group, whose objects have different colours, so that the scene itself
+    // has no colour to tell, when the group is changed over UNO, then Undo brings back all of them
+    // and what only the scene has.
+    createDeck();
+    auto xScene = add(page(2), u"Shape3DSceneObject"_ustr, { 1000, 1000 }, { 5000, 5000 });
+    std::vector<uno::Reference<beans::XPropertySet>> aCubes;
+    for (sal_Int32 nColor : { 0xFF0000, 0x00FF00 })
+    {
+        aCubes.push_back(add(xScene.queryThrow<drawing::XShapes>(), u"Shape3DCubeObject"_ustr,
+                             { 0, 0 }, { 1000, 1000 }));
+        aCubes.back()->setPropertyValue(u"FillColor"_ustr, uno::Any(nColor));
+    }
+    xScene->setPropertyValue(u"D3DSceneShadowSlant"_ustr, uno::Any(sal_Int16(30)));
+    uno::Reference<drawing::XShapes> xMembers
+        = drawing::ShapeCollection::create(comphelper::getProcessComponentContext());
+    xMembers->add(xScene.queryThrow<drawing::XShape>());
+    xMembers->add(add(page(2), u"RectangleShape"_ustr, { 7000, 1000 }, { 1000, 1000 })
+                      .queryThrow<drawing::XShape>());
+    uno::Reference<beans::XPropertySet> xGroup(
+        page(2).queryThrow<drawing::XShapeGrouper>()->group(xMembers), uno::UNO_QUERY_THROW);
+    undoManager()->clear();
+    const auto looks = [&] {
+        return std::vector<sal_Int32>{
+            aCubes[0]->getPropertyValue(u"FillColor"_ustr).get<sal_Int32>(),
+            aCubes[1]->getPropertyValue(u"FillColor"_ustr).get<sal_Int32>(),
+            xScene->getPropertyValue(u"D3DSceneShadowSlant"_ustr).get<sal_Int16>()
+        };
+    };
+    const std::vector<sal_Int32> aBefore = looks();
+    CPPUNIT_ASSERT((aBefore == std::vector<sal_Int32>{ 0xFF0000, 0x00FF00, 30 }));
+
+    const std::vector<std::pair<std::string, std::function<void()>>> aChanges{
+        { "name", [&] { xGroup->setPropertyValue(u"Name"_ustr, uno::Any(u"x"_ustr)); } },
+        { "place", [&] { xGroup.queryThrow<drawing::XShape>()->setPosition({ 2000, 3000 }); } },
+    };
+    for (const auto & [ aWhat, rChange ] : aChanges)
+    {
+        call(rChange);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(aWhat, sal_Int32(1),
+                                     undoManager()->getAllUndoActionTitles().getLength());
+        const std::vector<sal_Int32> aAfter = looks();
+        undoManager()->undo();
+        CPPUNIT_ASSERT_MESSAGE(aWhat + ": undo", aBefore == looks());
+        undoManager()->redo();
+        CPPUNIT_ASSERT_MESSAGE(aWhat + ": redo", aAfter == looks());
+        undoManager()->undo();
+        CPPUNIT_ASSERT_MESSAGE(aWhat + ": second undo", aBefore == looks());
+    }
 }
 
 CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testOff)

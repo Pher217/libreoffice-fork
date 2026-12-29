@@ -320,23 +320,33 @@ bool isEqual(const UnoUndoExtra* pOne, const UnoUndoExtra* pOther)
     return pOne && pOther ? pOne->isEqual(*pOther) : pOne == pOther;
 }
 
+/** Whether none of the objects that the attributes were taken from had this one. The parts of a 3D
+    scene may have had different ones, which are not in the set, but known to be there. */
+bool isWithout(const SfxItemSet& rItems, sal_uInt16 nWhich)
+{
+    const SfxItemState eState = rItems.GetItemState(nWhich, false);
+    return eState == SfxItemState::DEFAULT || eState == SfxItemState::UNKNOWN;
+}
+
 /** Sets exactly these attributes, without what else follows from setting them: writing a text and
     the geometry of a custom shape have added some of their own. */
 void setItemsDirect(SdrObject& rObject, const SfxItemSet& rItems)
 {
     sdr::properties::BaseProperties& rProperties = rObject.GetProperties();
     const SfxItemSet aNow(rObject.GetMergedItemSet());
-    SfxItemIter aNowIter(aNow);
-    for (const SfxPoolItem* pItem = aNowIter.GetCurItem(); pItem; pItem = aNowIter.NextItem())
+    for (SfxItemIter aIter(aNow); !aIter.IsAtEnd(); aIter.Next())
     {
-        if (rItems.GetItemState(pItem->Which(), false) != SfxItemState::SET)
-            rProperties.ClearObjectItemDirect(pItem->Which());
+        if (isWithout(rItems, aIter.GetCurWhich()))
+            rProperties.ClearObjectItemDirect(aIter.GetCurWhich());
     }
-    SfxItemIter aIter(rItems);
-    for (const SfxPoolItem* pItem = aIter.GetCurItem(); pItem; pItem = aIter.NextItem())
+    for (SfxItemIter aIter(rItems); !aIter.IsAtEnd(); aIter.Next())
     {
+        const SfxPoolItem* pItem = nullptr;
+        if (aIter.GetItemState(false, &pItem) != SfxItemState::SET)
+            continue;
         const SfxPoolItem* pNow = nullptr;
-        if (aNow.GetItemState(pItem->Which(), false, &pNow) != SfxItemState::SET || *pNow != *pItem)
+        if (aNow.GetItemState(aIter.GetCurWhich(), false, &pNow) != SfxItemState::SET
+            || *pNow != *pItem)
             rProperties.SetObjectItemDirect(*pItem);
     }
 }
@@ -474,12 +484,10 @@ void SdrUndoUnoObject::setState(SdrObject& rObject, const State& rState)
             // One by one: all at once would lose the direction of the text and with it the size,
             // see SdrUndoAttrObj::Undo.
             const SfxItemSet aNow(rObject.GetMergedItemSet());
-            SfxItemIter aIter(aNow);
-            for (const SfxPoolItem* pItem = aIter.GetCurItem(); pItem; pItem = aIter.NextItem())
+            for (SfxItemIter aIter(aNow); !aIter.IsAtEnd(); aIter.Next())
             {
-                const sal_uInt16 nWhich = pItem->Which();
-                if (rState.moItems->GetItemState(nWhich, false) != SfxItemState::SET)
-                    rObject.ClearMergedItem(nWhich);
+                if (isWithout(*rState.moItems, aIter.GetCurWhich()))
+                    rObject.ClearMergedItem(aIter.GetCurWhich());
             }
             rObject.SetMergedItemSet(*rState.moItems);
             rObject.GetProperties().BroadcastItemChange(aItemChange);
