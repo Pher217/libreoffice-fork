@@ -13,6 +13,7 @@
 #include <cppunit/extensions/HelperMacros.h>
 
 #include <officelabs/PanelHostVisibility.hxx>
+#include <officelabs/PanelKeys.hxx>
 
 using officelabs::HostAction;
 using officelabs::documentOpenForFrame;
@@ -81,7 +82,37 @@ public:
         CPPUNIT_ASSERT_EQUAL(false, documentOpenForFrame(false, false, false));
     }
 
+    // GIVEN the sidebar has the focus WHEN Escape is pressed THEN the page gets it first, and the
+    // office only if the page had no use for it.
+    void testEscapeGoesToThePageFirst()
+    {
+        CPPUNIT_ASSERT(!officelabs::isForOfficeBeforePage(officelabs::kVkEscape));
+        CPPUNIT_ASSERT(officelabs::isForOfficeAfterPage(officelabs::kVkEscape));
+    }
+
+    // GIVEN the sidebar has the focus WHEN F5 is pressed THEN the office takes it before the page,
+    // which would load itself again.
+    void testSlideshowKeyGoesToTheOfficeFirst()
+    {
+        CPPUNIT_ASSERT(officelabs::isForOfficeBeforePage(officelabs::kVkF5));
+    }
+
+    // GIVEN the sidebar has the focus WHEN any other key is pressed THEN it is the page's alone.
+    void testOtherKeysStayWithThePage()
+    {
+        for (int nKey = 0; nKey < 256; ++nKey)
+        {
+            if (nKey == officelabs::kVkEscape || nKey == officelabs::kVkF5)
+                continue;
+            CPPUNIT_ASSERT(!officelabs::isForOfficeBeforePage(nKey));
+            CPPUNIT_ASSERT(!officelabs::isForOfficeAfterPage(nKey));
+        }
+    }
+
     CPPUNIT_TEST_SUITE(PanelHostVisibilityTest);
+    CPPUNIT_TEST(testEscapeGoesToThePageFirst);
+    CPPUNIT_TEST(testSlideshowKeyGoesToTheOfficeFirst);
+    CPPUNIT_TEST(testOtherKeysStayWithThePage);
     CPPUNIT_TEST(testNoDocumentHidesShownHost);
     CPPUNIT_TEST(testNoDocumentKeepsHostHidden);
     CPPUNIT_TEST(testDocumentAppearsShowsHiddenHost);

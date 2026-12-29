@@ -54,6 +54,7 @@
 #include <officelabs/InlineCompletionController.hxx>
 #include <officelabs/OfficelabsBrowserApp.hxx>
 #include <officelabs/PanelHostVisibility.hxx>
+#include <officelabs/PanelKeys.hxx>
 #include <officelabs/StudioWindow.hxx>
 
 #include <sfx2/bindings.hxx>
@@ -124,15 +125,6 @@ static std::vector<officelabs::WebViewPanel*> s_allPanels;
 // Helpers
 // ============================================================
 namespace {
-
-// CEF normalizes CefKeyEvent::windows_key_code to the Windows VK_* numbering
-// on EVERY platform (a CEF convention, not a Windows-only artifact -- see
-// include/internal/cef_types.h). These two are defined locally, as plain
-// portable integers, so this cross-platform file does not need <windows.h>
-// (which is excluded on mac by WebViewPanel.hxx's #ifdef _WIN32 guard) just
-// to name them.
-constexpr int kVkF5 = 0x74;      // VK_F5
-constexpr int kVkEscape = 0x1B;  // VK_ESCAPE
 
 // Helper: invoke a std::function on VCL thread via PostUserEvent
 void VclDispatchCb(void* pData, void*)
@@ -266,20 +258,23 @@ public:
         if (event.type != KEYEVENT_RAWKEYDOWN && event.type != KEYEVENT_KEYDOWN)
             return false;
 
-        const int vk = event.windows_key_code;
-
         // F5  → .uno:Presentation (start slideshow from first slide)
         // F5+Shift → .uno:PresentationCurrentSlide (start from current slide)
+        // true prevents CEF from processing this key
+        return isForOfficeBeforePage(event.windows_key_code) && forwardKey(event);
+    }
+
+    /// Only for what the page did not use (preventDefault). It needs Escape itself: to refuse a
+    /// permission, and to close its menus and dialogs.
+    bool OnKeyEvent(CefRefPtr<CefBrowser> /*browser*/,
+                    const CefKeyEvent& event,
+                    CefEventHandle /*os_event*/) override
+    {
+        if (event.type != KEYEVENT_RAWKEYDOWN && event.type != KEYEVENT_KEYDOWN)
+            return false;
+
         // Escape → stop running slideshow / close fullscreen presentation
-        if (vk != kVkF5 && vk != kVkEscape)
-            return false;
-
-        WebViewPanel* pPanel = m_pPanel.load(std::memory_order_acquire);
-        if (!pPanel)
-            return false;
-
-        pPanel->forwardKeyToFrame(vk, (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0);
-        return true;  // prevent CEF from processing this key
+        return isForOfficeAfterPage(event.windows_key_code) && forwardKey(event);
     }
 
     // CefLifeSpanHandler
@@ -486,6 +481,16 @@ public:
     IMPLEMENT_REFCOUNTING(WebViewCefClient);
 
 private:
+    bool forwardKey(const CefKeyEvent& rEvent)
+    {
+        WebViewPanel* pPanel = m_pPanel.load(std::memory_order_acquire);
+        if (!pPanel)
+            return false;
+        pPanel->forwardKeyToFrame(rEvent.windows_key_code,
+                                  (rEvent.modifiers & EVENTFLAG_SHIFT_DOWN) != 0);
+        return true;
+    }
+
     std::atomic<WebViewPanel*> m_pPanel;
     CefRefPtr<CefMessageRouterBrowserSide> m_messageRouter;
     CefRefPtr<CefBrowser> m_browser;  // cached for crash recovery

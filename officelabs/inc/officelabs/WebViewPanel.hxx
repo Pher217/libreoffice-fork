@@ -113,7 +113,8 @@ public:
 
     // Forward an intercepted CEF key event (F5 / Esc slideshow hotkeys) to
     // the native host so it can re-dispatch to the LO frame's accelerator
-    // table. Called by WebViewCefClient::OnPreKeyEvent.
+    // table. Called by WebViewCefClient, for Escape only if the page has no
+    // use for it.
     void forwardKeyToFrame(int vkCode, bool bShift);
 
     /// file:// URL of the bundled UI, or the dev server when
