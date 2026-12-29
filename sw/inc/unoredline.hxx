@@ -70,6 +70,9 @@ class SwXRedline final
     , public SvtListener
 {
     SwRangeRedline*  m_pRedline;
+
+    /// @throws css::uno::RuntimeException if the document or the tracked change is gone
+    SwRangeRedline& GetRedlineOrThrow();
 public:
     SwXRedline(SwRangeRedline& rRedline);
     virtual ~SwXRedline() override;

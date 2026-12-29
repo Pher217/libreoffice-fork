@@ -12,6 +12,7 @@
 #include <future>
 
 #include <com/sun/star/document/XRedlinesSupplier.hpp>
+#include <com/sun/star/lang/DisposedException.hpp>
 #include <com/sun/star/text/BibliographyDataType.hpp>
 #include <com/sun/star/text/XTextAppend.hpp>
 #include <com/sun/star/text/XTextFrame.hpp>
@@ -1200,6 +1201,23 @@ CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testRedline)
     // that thread while this one could read it, which crashed.
     CPPUNIT_ASSERT(bWaits);
     CPPUNIT_ASSERT_EQUAL(u"Insert"_ustr, getProperty<OUString>(xNew, u"RedlineType"_ustr));
+}
+
+CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testRedlineGone)
+{
+    // GIVEN the UNO object of a tracked change:
+    uno::Reference<container::XIndexAccess> xRedlines = createRedlines();
+    uno::Reference<beans::XPropertySet> xRedline(xRedlines->getByIndex(0), uno::UNO_QUERY);
+    CPPUNIT_ASSERT_EQUAL(u"Insert"_ustr, getProperty<OUString>(xRedline, u"RedlineType"_ustr));
+
+    // WHEN the change is accepted, and the object is read after that:
+    dispatchCommand(mxComponent, u".uno:AcceptAllTrackedChanges"_ustr, {});
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(0), xRedlines->getCount());
+
+    // THEN the client is told that it is gone.
+    // Without the accompanying fix in place, this test would have failed: it read the deleted
+    // change, which can crash.
+    CPPUNIT_ASSERT_THROW(xRedline->getPropertyValue(u"RedlineType"_ustr), lang::DisposedException);
 }
 
 CPPUNIT_TEST_FIXTURE(ReleaseOnThreadTest, testRedlineEnumeration)

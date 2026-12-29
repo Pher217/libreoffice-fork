@@ -19,6 +19,7 @@
 
 #include <sal/config.h>
 #include <sal/log.hxx>
+#include <com/sun/star/lang/DisposedException.hpp>
 #include <com/sun/star/text/XTextSection.hpp>
 #include <comphelper/propertyvalue.hxx>
 #include <cppuhelper/typeprovider.hxx>
@@ -44,6 +45,7 @@
 #include <docary.hxx>
 #include <unotbl.hxx>
 
+#include <algorithm>
 #include <optional>
 
 using namespace ::com::sun::star;
@@ -568,11 +570,21 @@ uno::Reference< beans::XPropertySetInfo > SwXRedline::getPropertySetInfo(  )
     return xRef;
 }
 
+SwRangeRedline& SwXRedline::GetRedlineOrThrow()
+{
+    if (!GetDoc())
+        throw uno::RuntimeException();
+    // the change can have been accepted, rejected or undone since this object was created
+    const SwRedlineTable& rTable = GetDoc()->getIDocumentRedlineAccess().GetRedlineTable();
+    if (std::find(rTable.begin(), rTable.end(), m_pRedline) == rTable.end())
+        throw lang::DisposedException(u"SwXRedline: the tracked change is gone"_ustr, getXWeak());
+    return *m_pRedline;
+}
+
 void SwXRedline::setPropertyValue( const OUString& rPropertyName, const uno::Any& aValue )
 {
     SolarMutexGuard aGuard;
-    if (!GetDoc())
-        throw uno::RuntimeException();
+    SwRangeRedline& rRedline = GetRedlineOrThrow();
     if(rPropertyName == UNO_NAME_REDLINE_AUTHOR)
     {
         OSL_FAIL("currently not available");
@@ -584,7 +596,7 @@ void SwXRedline::setPropertyValue( const OUString& rPropertyName, const uno::Any
     else if(rPropertyName == UNO_NAME_REDLINE_COMMENT)
     {
         OUString sTmp; aValue >>= sTmp;
-        m_pRedline->SetComment(sTmp);
+        rRedline.SetComment(sTmp);
     }
     else if(rPropertyName == UNO_NAME_REDLINE_DESCRIPTION)
     {
@@ -610,15 +622,14 @@ void SwXRedline::setPropertyValue( const OUString& rPropertyName, const uno::Any
 uno::Any SwXRedline::getPropertyValue( const OUString& rPropertyName )
 {
     SolarMutexGuard aGuard;
-    if (!GetDoc())
-        throw uno::RuntimeException();
+    SwRangeRedline& rRedline = GetRedlineOrThrow();
     uno::Any aRet;
     bool bStart = rPropertyName == UNO_NAME_REDLINE_START;
     if(bStart ||
         rPropertyName == UNO_NAME_REDLINE_END)
     {
         uno::Reference<XInterface> xRet;
-        SwPosition* pPoint = bStart ? m_pRedline->Start() : m_pRedline->End();
+        SwPosition* pPoint = bStart ? rRedline.Start() : rRedline.End();
         switch (pPoint->GetNode().GetNodeType())
         {
             case SwNodeType::Section:
@@ -649,7 +660,7 @@ uno::Any SwXRedline::getPropertyValue( const OUString& rPropertyName )
     }
     else if(rPropertyName == UNO_NAME_REDLINE_TEXT)
     {
-        const SwNodeIndex* pNodeIdx = m_pRedline->GetContentIdx();
+        const SwNodeIndex* pNodeIdx = rRedline.GetContentIdx();
         if( pNodeIdx )
         {
             if ( SwNodeOffset(1) < ( pNodeIdx->GetNode().EndOfSectionIndex() - pNodeIdx->GetNode().GetIndex() ) )
@@ -664,7 +675,7 @@ uno::Any SwXRedline::getPropertyValue( const OUString& rPropertyName )
     }
     else
     {
-        if (auto oVal = GetRedlinePortionPropertyValue(rPropertyName, *m_pRedline))
+        if (auto oVal = GetRedlinePortionPropertyValue(rPropertyName, rRedline))
             aRet = *oVal;
         else
             throw beans::UnknownPropertyException("Unknown property: " + rPropertyName, getXWeak());
@@ -711,10 +722,7 @@ void SwXRedline::Notify( const SfxHint& rHint )
 uno::Reference< container::XEnumeration >  SwXRedline::createEnumeration()
 {
     SolarMutexGuard aGuard;
-    if (!GetDoc())
-        throw uno::RuntimeException();
-
-    const SwNodeIndex* pNodeIndex = m_pRedline->GetContentIdx();
+    const SwNodeIndex* pNodeIndex = GetRedlineOrThrow().GetContentIdx();
     if(!pNodeIndex)
         return nullptr;
     SwPaM aPam(*pNodeIndex);
@@ -731,17 +739,12 @@ uno::Type SwXRedline::getElementType(  )
 sal_Bool SwXRedline::hasElements(  )
 {
     SolarMutexGuard aGuard;
-    if (!GetDoc())
-        throw uno::RuntimeException();
-    return nullptr != m_pRedline->GetContentIdx();
+    return nullptr != GetRedlineOrThrow().GetContentIdx();
 }
 
 rtl::Reference< SwXTextCursor >  SwXRedline::createXTextCursor()
 {
-    if (!GetDoc())
-        throw uno::RuntimeException();
-
-    const SwNodeIndex* pNodeIndex = m_pRedline->GetContentIdx();
+    const SwNodeIndex* pNodeIndex = GetRedlineOrThrow().GetContentIdx();
     if(!pNodeIndex)
     {
         throw uno::RuntimeException();
