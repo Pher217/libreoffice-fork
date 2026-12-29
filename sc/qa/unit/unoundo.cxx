@@ -9,9 +9,13 @@
 
 #include "helper/qahelper.hxx"
 
+#include <attrib.hxx>
 #include <colorscale.hxx>
 #include <conditio.hxx>
 #include <document.hxx>
+#include <formulacell.hxx>
+#include <patattr.hxx>
+#include <scitems.hxx>
 
 #include <com/sun/star/container/XIndexAccess.hpp>
 #include <com/sun/star/container/XNamed.hpp>
@@ -27,6 +31,9 @@
 #include <com/sun/star/sheet/IconSetFormatEntry.hpp>
 #include <com/sun/star/sheet/ValidationType.hpp>
 #include <com/sun/star/sheet/XActivationBroadcaster.hpp>
+#include <com/sun/star/sheet/XArrayFormulaRange.hpp>
+#include <com/sun/star/sheet/XCellRangeData.hpp>
+#include <com/sun/star/sheet/XCellRangeFormula.hpp>
 #include <com/sun/star/sheet/XColorScaleEntry.hpp>
 #include <com/sun/star/sheet/XConditionalFormats.hpp>
 #include <com/sun/star/sheet/XDataBarEntry.hpp>
@@ -42,8 +49,11 @@
 #include <com/sun/star/sheet/XViewSplitable.hpp>
 #include <com/sun/star/sheet/XViewPane.hpp>
 #include <com/sun/star/table/XTableChartsSupplier.hpp>
+#include <com/sun/star/text/XSimpleText.hpp>
 #include <com/sun/star/text/XTextRange.hpp>
 #include <com/sun/star/util/XCloseable.hpp>
+#include <com/sun/star/util/XMergeable.hpp>
+#include <com/sun/star/util/XProtectable.hpp>
 
 #include <comphelper/propertyvalue.hxx>
 #include <cppuhelper/implbase.hxx>
@@ -54,6 +64,8 @@
 #include <chrono>
 #include <functional>
 #include <future>
+#include <utility>
+#include <vector>
 
 using namespace css;
 
@@ -252,7 +264,8 @@ protected:
         pDate->SetDateType(condformat::TODAY);
         pDate->SetStyleName(u"Good"_ustr);
         pFormat->AddEntry(pDate);
-        rDoc.AddCondFormat(std::move(pFormat), 1);
+        const sal_uInt32 nKey = rDoc.AddCondFormat(std::move(pFormat), 1);
+        rDoc.AddCondFormatData(ScRangeList(aRange), 1, nKey);
         uno::Reference<beans::XPropertySet> xSheet(sheet(1), uno::UNO_QUERY_THROW);
         return uno::Reference<sheet::XConditionalFormats>(
                    xSheet->getPropertyValue(u"ConditionalFormats"_ustr), uno::UNO_QUERY_THROW)
@@ -413,6 +426,71 @@ CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testReferencesToDeletedSheet)
     assertSame("redo", aAfter, saved());
     undoManager()->undo();
     assertSame("second undo", aBefore, saved());
+}
+
+CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testFormulasOfOtherSheets)
+{
+    // Given formulas of every kind, some of which need another sheet, when that sheet is deleted
+    // over UNO, then Undo brings back these and does not touch any other.
+    createWorkbook(false);
+    auto xSheets = mxComponent.queryThrow<sheet::XSpreadsheetDocument>()->getSheets();
+    xSheets->insertNewByName(u"Last"_ustr, 2);
+    const auto addName = [](const uno::Reference<uno::XInterface>& xWhere, const OUString& rName,
+                            const OUString& rContent) {
+        uno::Reference<sheet::XNamedRanges>(
+            xWhere.queryThrow<beans::XPropertySet>()->getPropertyValue(u"NamedRanges"_ustr),
+            uno::UNO_QUERY_THROW)
+            ->addNewByName(rName, rContent, {}, 0);
+    };
+    addName(mxComponent, u"Everywhere"_ustr, u"$Data.$A$2"_ustr);
+    addName(sheet(0), u"OnlyHere"_ustr, u"$Data.$A$3"_ustr);
+    addName(sheet(0), u"Own"_ustr, u"$Sheet1.$A$1"_ustr);
+    const auto write = [this](sal_Int32 nSheet, const OUString& rCell, const OUString& rFormula) {
+        sheet(nSheet)->getCellRangeByName(rCell)->getCellByPosition(0, 0)->setFormula(rFormula);
+    };
+    for (sal_Int32 i = 1; i <= 4; ++i)
+    {
+        const OUString aRow = OUString::number(i);
+        // Next to each other, so that they share one formula.
+        write(0, "B" + aRow, "=A" + aRow + "*2");
+        write(0, "C" + aRow, "=$Data.A" + aRow + "*2");
+        write(2, "B" + aRow, "=A" + aRow + "+$Sheet1.A" + aRow);
+    }
+    write(0, u"D1"_ustr, u"=SUM($Sheet1.A1:$Last.A1)"_ustr);
+    write(0, u"D2"_ustr, u"=SUM($Sheet1.A1:$Data.A5)"_ustr);
+    write(0, u"D3"_ustr, u"=Everywhere+1"_ustr);
+    write(0, u"D4"_ustr, u"=OnlyHere+1"_ustr);
+    write(0, u"D5"_ustr, u"=Own+1"_ustr);
+    write(2, u"D1"_ustr, u"=$Data.A2+$Data.A3"_ustr);
+    sheet(0)->getCellRangeByName(u"F1:G2"_ustr).queryThrow<sheet::XArrayFormulaRange>()
+        ->setArrayFormula(u"=$Data.A1:B2+1"_ustr);
+    undoManager()->clear();
+    const OString aBefore = saved();
+    ScDocument& rDoc = *getScDoc();
+    const std::vector<ScAddress> aOthers{ { 1, 0, 0 }, { 1, 3, 0 }, { 3, 4, 0 }, { 1, 1, 2 } };
+    std::vector<const ScFormulaCell*> aCells;
+    for (const ScAddress& rCell : aOthers)
+        aCells.push_back(rDoc.GetFormulaCell(rCell));
+
+    call([&xSheets] { xSheets->removeByName(u"Data"_ustr); });
+    const OString aAfter = saved();
+    undoManager()->undo();
+    for (size_t i = 0; i < aOthers.size(); ++i)
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("cell " + std::to_string(i), aCells[i],
+                                     std::as_const(rDoc).GetFormulaCell(aOthers[i]));
+    assertSame("undo", aBefore, saved());
+    undoManager()->redo();
+    assertSame("redo", aAfter, saved());
+    undoManager()->undo();
+    assertSame("second undo", aBefore, saved());
+
+    // The formulas do not only look right.
+    sheet(1)->getCellByPosition(0, 1)->setValue(100);
+    CPPUNIT_ASSERT_EQUAL(200.0, sheet(0)->getCellByPosition(2, 1)->getValue());
+    CPPUNIT_ASSERT_EQUAL(101.0, sheet(0)->getCellByPosition(3, 2)->getValue());
+    sheet(1)->getCellByPosition(0, 2)->setValue(1000);
+    CPPUNIT_ASSERT_EQUAL(1001.0, sheet(0)->getCellByPosition(3, 3)->getValue());
+    CPPUNIT_ASSERT_EQUAL(1100.0, sheet(2)->getCellByPosition(3, 0)->getValue());
 }
 
 CPPUNIT_TEST_FIXTURE(ScUnoUndoTest, testOtherWorkbookInFront)

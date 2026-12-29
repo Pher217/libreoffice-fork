@@ -9,15 +9,16 @@
 
 #include <undouno.hxx>
 
-#include <attrib.hxx>
 #include <colorscale.hxx>
 #include <conditio.hxx>
 #include <dociter.hxx>
 #include <docsh.hxx>
 #include <document.hxx>
 #include <drwlayer.hxx>
-#include <patattr.hxx>
-#include <scitems.hxx>
+#include <formulacell.hxx>
+#include <rangenam.hxx>
+#include <refupdatecontext.hxx>
+#include <scopetools.hxx>
 #include <svl/undo.hxx>
 #include <svx/unoundo.hxx>
 #include <tabvwsh.hxx>
@@ -28,8 +29,9 @@
 #include <viewdata.hxx>
 
 #include <algorithm>
+#include <map>
 #include <memory>
-#include <set>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -172,7 +174,7 @@ public:
     }
 };
 
-/** The validity rules in use, which are one list for all sheets. LibreOffice changes them when a
+/** The validity rules, which are one list for all sheets. LibreOffice changes them when a
     sheet they point to goes, and does not bring them back. */
 class UndoValidity final : public ScSimpleUndo, public svx::UnoUndoState
 {
@@ -180,31 +182,21 @@ public:
     explicit UndoValidity(ScDocShell& rDocShell)
         : ScSimpleUndo(rDocShell)
     {
-        ScDocument& rDoc = rDocShell.GetDocument();
-        std::set<sal_uInt32> aKeys;
-        for (SCTAB nTab = 0; nTab < rDoc.GetTableCount(); ++nTab)
+        if (const ScValidationDataList* pRules = rDocShell.GetDocument().GetValidationList())
         {
-            ScAttrRectIterator aIter(rDoc, nTab, 0, 0, rDoc.MaxCol(), rDoc.MaxRow());
-            SCCOL nCol1, nCol2;
-            SCROW nRow1, nRow2;
-            while (const ScPatternAttr* pPattern = aIter.GetNext(nCol1, nCol2, nRow1, nRow2))
-                aKeys.insert(pPattern->GetItem(ATTR_VALIDDATA).GetValue());
-        }
-        aKeys.erase(0);
-        for (sal_uInt32 nKey : aKeys)
-        {
-            if (const ScValidationData* pRule = rDoc.GetValidationEntry(nKey))
-                maRules.emplace_back(nKey, pRule->Clone());
+            for (const std::unique_ptr<ScValidationData>& pRule : *pRules)
+                maRules.emplace_back(pRule->GetKey(), pRule->Clone());
         }
     }
 
     virtual void Undo() override
     {
+        ScValidationDataList* pRules = rDocShell.GetDocument().GetValidationList();
+        if (!pRules)
+            return;
         for (const auto & [ nKey, pThen ] : maRules)
         {
-            // The list offers no way to change a rule: the key is all that the cells know of it.
-            auto pNow = const_cast<ScValidationData*>(
-                rDocShell.GetDocument().GetValidationEntry(nKey));
+            ScValidationData* pNow = pRules->GetData(nKey);
             if (!pNow || pNow->EqualEntries(*pThen))
                 continue;
             if (std::unique_ptr<ScTokenArray> pFormula = pThen->CreateFlatCopiedTokenArray(0))
@@ -232,6 +224,86 @@ public:
 private:
     std::vector<std::pair<sal_uInt32, std::unique_ptr<ScValidationData>>> maRules;
 };
+
+/// The names that are only known in one of the other sheets; those for all sheets come back anyway.
+class UndoSheetNames final : public ScSimpleUndo, public svx::UnoUndoState
+{
+public:
+    UndoSheetNames(ScDocShell& rDocShell, std::map<SCTAB, ScRangeName> aNames)
+        : ScSimpleUndo(rDocShell)
+        , maNames(std::move(aNames))
+    {
+    }
+
+    virtual void Undo() override
+    {
+        if (isCurrent())
+            return;
+        ScDocument& rDoc = rDocShell.GetDocument();
+        for (const auto & [ nTab, rNames ] : maNames)
+            rDoc.SetRangeName(nTab, std::make_unique<ScRangeName>(rNames));
+        // As ScRefUndoData does it for the other names.
+        sc::AutoCalcSwitch aSwitch(rDoc, false);
+        rDoc.CompileAll();
+        sc::SetFormulaDirtyContext aContext;
+        rDoc.SetAllFormulasDirty(aContext);
+    }
+
+    // What comes after it changes the names again.
+    virtual void Redo() override {}
+    virtual void Repeat(SfxRepeatTarget&) override {}
+    virtual bool CanRepeat(SfxRepeatTarget&) const override { return false; }
+    virtual OUString GetComment() const override { return OUString(); }
+
+    virtual bool isCurrent() const override
+    {
+        return std::all_of(maNames.begin(), maNames.end(), [this](const auto& rNames) {
+            const ScRangeName* pNow = rDocShell.GetDocument().GetRangeName(rNames.first);
+            return pNow && *pNow == rNames.second;
+        });
+    }
+
+private:
+    std::map<SCTAB, ScRangeName> maNames;
+};
+
+/** Copies the formulas of a sheet that refer to another one, which would become #REF! and stay so:
+    ScMoveUndo::UndoRef brings back those that are in the undo document. */
+void copyFormulas(ScDocument& rDoc, SCTAB nFrom, SCTAB nReferred, ScDocument& rUndoDoc)
+{
+    std::optional<ScRange> oCells;
+    const auto copy = [&] {
+        if (oCells)
+            rDoc.CopyToDocument(*oCells, InsertDeleteFlags::FORMULA, false, rUndoDoc);
+        oCells.reset();
+    };
+    // Cells that share a formula have the same code.
+    const ScTokenArray* pCode = nullptr;
+    bool bRefers = false;
+    ScCellIterator aIter(rDoc, ScRange(0, 0, nFrom, rDoc.MaxCol(), rDoc.MaxRow(), nFrom));
+    for (bool bCell = aIter.first(); bCell; bCell = aIter.next())
+    {
+        if (aIter.getType() != CELLTYPE_FORMULA)
+            continue;
+        const ScTokenArray* pThis = aIter.getFormulaCell()->GetCode();
+        if (pThis != pCode)
+        {
+            pCode = pThis;
+            bRefers = pCode->ReferencesSheet(nReferred, nFrom);
+        }
+        if (!bRefers)
+            continue;
+        const ScAddress& rCell = aIter.GetPos();
+        if (oCells && oCells->aEnd.Col() == rCell.Col() && oCells->aEnd.Row() + 1 == rCell.Row())
+            oCells->aEnd.IncRow();
+        else
+        {
+            copy();
+            oCells.emplace(rCell);
+        }
+    }
+    copy();
+}
 
 /// The panes belong to one view of the document.
 class UndoPanes final : public ScSimpleUndo, public svx::UnoUndoState
@@ -363,18 +435,29 @@ void condFormatsChange(ScDocShell& rDocShell, SCTAB nTab)
         });
 }
 
-void sheetGoes(ScDocShell& rDocShell, SCTAB nTab)
+void sheetGoes(ScDocShell& rDocShell, SCTAB nTab, ScDocument& rUndoDoc)
 {
     if (!getRecorder(rDocShell))
         return;
-    const ScDocument& rDoc = rDocShell.GetDocument();
+    ScDocument& rDoc = rDocShell.GetDocument();
+    std::map<SCTAB, ScRangeName> aNames;
     for (SCTAB nOther = 0; nOther < rDoc.GetTableCount(); ++nOther)
     {
+        if (nOther == nTab)
+            continue;
         const ScConditionalFormatList* pFormats = rDoc.GetCondFormList(nOther);
-        if (nOther != nTab && pFormats && !pFormats->empty())
+        if (pFormats && !pFormats->empty())
             condFormatsChange(rDocShell, nOther);
+        const ScRangeName* pNames = rDoc.GetRangeName(nOther);
+        if (pNames && !pNames->empty())
+            aNames.emplace(nOther, *pNames);
+        copyFormulas(rDoc, nOther, nTab, rUndoDoc);
     }
-    rDocShell.GetUndoManager()->AddUndoAction(std::make_unique<UndoValidity>(rDocShell));
+    SfxUndoManager& rManager = *rDocShell.GetUndoManager();
+    if (!aNames.empty())
+        rManager.AddUndoAction(std::make_unique<UndoSheetNames>(rDocShell, std::move(aNames)));
+    if (rDoc.GetValidationList())
+        rManager.AddUndoAction(std::make_unique<UndoValidity>(rDocShell));
 }
 
 void splitChanges(ScTabViewShell& rViewShell)

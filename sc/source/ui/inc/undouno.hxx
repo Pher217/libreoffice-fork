@@ -12,6 +12,7 @@
 #include <types.hxx>
 
 class ScDocShell;
+class ScDocument;
 class ScTabViewShell;
 
 /** Undo for what Calc itself does not record when it is changed over UNO, see svx::UnoUndoRecorder.
@@ -25,9 +26,10 @@ void setRecording(ScDocShell& rDocShell, bool bRecord);
 bool isRecording(const ScDocShell& rDocShell);
 /// Something about the conditional formats of the sheet.
 void condFormatsChange(ScDocShell& rDocShell, SCTAB nTab);
-/// What the other sheets have that may point to this one, which is to be deleted: their
-/// conditional formats and validity rules.
-void sheetGoes(ScDocShell& rDocShell, SCTAB nTab);
+/** What the other sheets have that points to this one, which is to be deleted: their conditional
+    formats, validity rules, names and formulas. The formulas go to the undo document of the
+    deletion, which has all sheets already. */
+void sheetGoes(ScDocShell& rDocShell, SCTAB nTab, ScDocument& rUndoDoc);
 /// The frozen or split panes of the sheet in front.
 void splitChanges(ScTabViewShell& rViewShell);
 }
