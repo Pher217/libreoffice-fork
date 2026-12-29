@@ -15,6 +15,11 @@
  * VCL-thread contexts (ctor, postToVclThread() callbacks) -- so no
  * additional thread-hop is needed here.
  *
+ * LIFETIME: CEF closes a browser when its view is deallocated, and AppKit puts
+ * the view into the autorelease pool when it is resized, hidden or removed.
+ * The pool of the current event is too late: the event that quits the office
+ * waits for the browsers. Hence a pool of its own around each of these calls.
+ *
  * SCOPE (tonight): create/destroy/setBounds/show/hide/cefParent/setPanel
  * are implemented for real -- enough to link and do a basic embed.
  * raiseAbove/keepBelowFullscreen/onFrameActivated/forwardKeyEvent/
@@ -118,19 +123,23 @@ public:
                                fromView:nil]
             : screenRect; // defensive fallback if not yet attached to a window
 
-        [m_pChildView setFrame:targetRect];
+        @autoreleasepool { [m_pChildView setFrame:targetRect]; }
     }
 
     void show() override
     {
         if (m_pChildView)
-            [m_pChildView setHidden:NO];
+        {
+            @autoreleasepool { [m_pChildView setHidden:NO]; }
+        }
     }
 
     void hide() override
     {
         if (m_pChildView)
-            [m_pChildView setHidden:YES];
+        {
+            @autoreleasepool { [m_pChildView setHidden:YES]; }
+        }
     }
 
     // TODO(mac): the sidebar has no competing floating NSViews today, so
@@ -207,7 +216,12 @@ private:
     {
         if (m_pChildView)
         {
-            [m_pChildView removeFromSuperview];
+            @autoreleasepool
+            {
+                while ([[m_pChildView subviews] count] > 0)
+                    [[[m_pChildView subviews] lastObject] removeFromSuperview];
+                [m_pChildView removeFromSuperview];
+            }
 #if !__has_feature(objc_arc)
             [m_pChildView release];
 #endif
