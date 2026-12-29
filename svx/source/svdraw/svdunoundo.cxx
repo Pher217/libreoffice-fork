@@ -34,6 +34,7 @@
 #include <svx/svdmodel.hxx>
 #include <svx/svdoashp.hxx>
 #include <svx/svdocapt.hxx>
+#include <svx/svdoedge.hxx>
 #include <svx/svdogrp.hxx>
 #include <svx/svdograf.hxx>
 #include <svx/svdorect.hxx>
@@ -380,6 +381,21 @@ bool hasSameGluePoints(const SdrObjGeoData& rOne, const SdrObjGeoData& rOther)
                       });
 }
 
+/// Whether two connectors are at the same shapes, or neither is one.
+bool hasSameConnections(const SdrObjGeoData& rOne, const SdrObjGeoData& rOther)
+{
+    const auto pOne = dynamic_cast<const SdrEdgeObjGeoData*>(&rOne);
+    const auto pOther = dynamic_cast<const SdrEdgeObjGeoData*>(&rOther);
+    if (!pOne || !pOther)
+        return !pOne && !pOther;
+    const auto isSame = [](const SdrObjConnection& rLeft, const SdrObjConnection& rRight) {
+        return rLeft.GetSdrObject() == rRight.GetSdrObject()
+               && rLeft.GetConnectorId() == rRight.GetConnectorId()
+               && rLeft.IsBestConnection() == rRight.IsBestConnection()
+               && rLeft.IsAutoVertex() == rRight.IsAutoVertex();
+    };
+    return isSame(pOne->m_aCon1, pOther->m_aCon1) && isSame(pOne->m_aCon2, pOther->m_aCon2);
+}
 }
 
 std::unique_ptr<SdrUndoUnoObject::State> SdrUndoUnoObject::getState(SdrObject& rObject)
@@ -452,7 +468,7 @@ bool SdrUndoUnoObject::isSame(const State& rOne, const State& rOther)
            && rOne.maPoints == rOther.maPoints && rOneGeo.mnLayerID == rOtherGeo.mnLayerID
            && rOneGeo.bMovProt == rOtherGeo.bMovProt && rOneGeo.bSizProt == rOtherGeo.bSizProt
            && rOneGeo.bNoPrint == rOtherGeo.bNoPrint && rOneGeo.mbVisible == rOtherGeo.mbVisible
-           && hasSameGluePoints(rOneGeo, rOtherGeo)
+           && hasSameGluePoints(rOneGeo, rOtherGeo) && hasSameConnections(rOneGeo, rOtherGeo)
            && std::equal(rOne.maChildren.begin(), rOne.maChildren.end(), rOther.maChildren.begin(),
                          rOther.maChildren.end(), [](const auto& rLeft, const auto& rRight) {
                              return rLeft.first == rRight.first

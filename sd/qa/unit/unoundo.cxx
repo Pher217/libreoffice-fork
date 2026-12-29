@@ -735,6 +735,34 @@ CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testEventsWait)
     }
 }
 
+CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testOnlyConnectionDiffers)
+{
+    // Given a connector at one of two shapes in the same place, when it is connected to the other
+    // one, which nobody can see, then that is a step and Undo connects it to the first again.
+    createDeck();
+    auto xFirst = add(page(2), u"RectangleShape"_ustr, { 1000, 9000 }, { 2000, 2000 });
+    auto xSecond = add(page(2), u"RectangleShape"_ustr, { 1000, 9000 }, { 2000, 2000 });
+    auto xLine = add(page(2), u"ConnectorShape"_ustr, { 0, 0 }, { 100, 100 });
+    const OUString aStart = u"StartShape"_ustr;
+    xLine->setPropertyValue(aStart, uno::Any(xFirst.queryThrow<drawing::XShape>()));
+    xLine->setPropertyValue(u"StartGluePointIndex"_ustr, uno::Any(sal_Int32(1)));
+    undoManager()->clear();
+    const auto start = [&] {
+        return uno::Reference<beans::XPropertySet>(xLine->getPropertyValue(aStart), uno::UNO_QUERY);
+    };
+
+    call([&] {
+        xLine->setPropertyValue(aStart, uno::Any(xSecond.queryThrow<drawing::XShape>()));
+        xLine->setPropertyValue(u"StartGluePointIndex"_ustr, uno::Any(sal_Int32(1)));
+    });
+    CPPUNIT_ASSERT(start() == xSecond);
+    CPPUNIT_ASSERT_EQUAL(sal_Int32(1), undoManager()->getAllUndoActionTitles().getLength());
+    undoManager()->undo();
+    CPPUNIT_ASSERT(start() == xFirst);
+    undoManager()->redo();
+    CPPUNIT_ASSERT(start() == xSecond);
+}
+
 CPPUNIT_TEST_FIXTURE(SdUnoUndoTest, testOff)
 {
     // Given nobody has asked for it, or no undo context is open, when an object is changed over
