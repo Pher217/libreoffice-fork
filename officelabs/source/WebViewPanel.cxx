@@ -663,6 +663,13 @@ static void releaseFrameState(PerFrameCefState& state)
 void WebViewPanel::eraseFrameState(NativeWindowHandle hFrame)
 {
 #ifdef MACOSX
+    // The floating window of a sidebar that was just docked again: the panel is elsewhere already.
+    for (WebViewPanel* pPanel : s_allPanels)
+    {
+        if (pPanel->m_hFrameHandle == hFrame)
+            pPanel->followFrame();
+    }
+
     // No native window takes the browser along here, it has to be closed. First out of the map: a
     // new frame may get the same handle.
     if (auto aNode = s_perFrameState.extract(hFrame))
@@ -907,7 +914,8 @@ void WebViewPanel::initCefBrowser()
         return;
 
 #ifdef MACOSX
-    if (vcl::Window* pFrameWindow = pSizedParent->GetSystemWindow())
+    // Not GetSystemWindow(), that is the window of the document also for a floating sidebar.
+    if (vcl::Window* pFrameWindow = pSizedParent->GetFrameWindow())
         state.watcher = std::make_unique<FrameWatcher>(*pFrameWindow, m_hFrameHandle);
 #endif
 
@@ -1047,6 +1055,9 @@ bool WebViewPanel::hasOpenDocument() const
 
 void WebViewPanel::syncCefWindowSize()
 {
+#ifdef MACOSX
+    followFrame();
+#endif
     if (!m_pNativeHost || !m_pBinWindow)
         return;
 
@@ -1327,6 +1338,28 @@ void WebViewPanel::onBrowserCreated(CefRefPtr<CefBrowser> browser)
 }
 
 #ifdef MACOSX
+void WebViewPanel::followFrame()
+{
+    if (!m_hFrameHandle || !m_pBinWindow || m_pBinWindow->isDisposed())
+        return;
+    vcl::Window* pFrameWindow = m_pBinWindow->GetFrameWindow();
+    NativeWindowHandle hFrame = nativeHandleFromSystemEnvData(m_pBinWindow->GetSystemData());
+    if (!pFrameWindow || !hFrame || hFrame == m_hFrameHandle || s_perFrameState.count(hFrame))
+        return;
+    auto aNode = s_perFrameState.extract(m_hFrameHandle);
+    if (!aNode)
+        return;
+
+    SAL_INFO("officelabs.cef", "the sidebar is in another window, taking the browser along");
+    aNode.key() = hFrame;
+    PerFrameCefState& state = aNode.mapped();
+    if (state.host)
+        state.host->moveTo(NativeParent{ hFrame });
+    state.watcher = std::make_unique<FrameWatcher>(*pFrameWindow, hFrame);
+    s_perFrameState.insert(std::move(aNode));
+    m_hFrameHandle = hFrame;
+}
+
 void WebViewPanel::detachFromFrame()
 {
     m_aResizeTimer.Stop();
