@@ -46,6 +46,7 @@
 #include <rtl/ustring.hxx>
 #include <string>
 #include <atomic>
+#include <memory>
 
 namespace officelabs {
 
@@ -77,7 +78,9 @@ OFFICELABS_DLLPUBLIC ExternalUrlOpen openExternalUrlValidated(const OUString& rU
 
 class WebViewPanel;
 
-class WebViewMessageHandler final : public CefMessageRouterBrowserSide::Handler
+/// Owned by std::shared_ptr: an answer that waits for the main thread owns it too.
+class WebViewMessageHandler final : public CefMessageRouterBrowserSide::Handler,
+                                    public std::enable_shared_from_this<WebViewMessageHandler>
 {
 public:
     explicit WebViewMessageHandler(WebViewPanel* pPanel);

@@ -415,8 +415,8 @@ void WebViewMessageHandler::handleGetDocument(CefRefPtr<Callback> callback)
 
     // Re-read panel pointer inside VCL lambda (panel may have been
     // swapped between the CEF browser-UI-thread check and VCL dispatch).
-    postToVclThread([this, cb]() {
-        WebViewPanel* p = m_pPanel.load(std::memory_order_acquire);
+    postToVclThread([pThis = shared_from_this(), cb]() {
+        WebViewPanel* p = pThis->m_pPanel.load(std::memory_order_acquire);
         if (!p)
         {
             cb->Failure(500, "Panel destroyed during dispatch");
@@ -451,8 +451,8 @@ void WebViewMessageHandler::handleGetSelection(CefRefPtr<Callback> callback)
 
     CefRefPtr<Callback> cb = callback;
 
-    postToVclThread([this, cb]() {
-        WebViewPanel* p = m_pPanel.load(std::memory_order_acquire);
+    postToVclThread([pThis = shared_from_this(), cb]() {
+        WebViewPanel* p = pThis->m_pPanel.load(std::memory_order_acquire);
         if (!p)
         {
             cb->Failure(500, "Panel destroyed during dispatch");
@@ -492,8 +492,8 @@ void WebViewMessageHandler::handleApplyEdit(
 
     CefRefPtr<Callback> cb = callback;
 
-    postToVclThread([this, cb, editId, action]() {
-        WebViewPanel* p = m_pPanel.load(std::memory_order_acquire);
+    postToVclThread([pThis = shared_from_this(), cb, editId, action]() {
+        WebViewPanel* p = pThis->m_pPanel.load(std::memory_order_acquire);
         if (!p)
         {
             cb->Failure(500, "Panel destroyed during dispatch");
@@ -535,8 +535,8 @@ void WebViewMessageHandler::handleGetAppType(CefRefPtr<Callback> callback)
 
     CefRefPtr<Callback> cb = callback;
 
-    postToVclThread([this, cb]() {
-        WebViewPanel* p = m_pPanel.load(std::memory_order_acquire);
+    postToVclThread([pThis = shared_from_this(), cb]() {
+        WebViewPanel* p = pThis->m_pPanel.load(std::memory_order_acquire);
         if (!p)
         {
             cb->Success("{\"appType\":\"\"}");
@@ -565,8 +565,8 @@ void WebViewMessageHandler::handleGetDocumentUrl(CefRefPtr<Callback> callback)
 
     CefRefPtr<Callback> cb = callback;
 
-    postToVclThread([this, cb]() {
-        WebViewPanel* p = m_pPanel.load(std::memory_order_acquire);
+    postToVclThread([pThis = shared_from_this(), cb]() {
+        WebViewPanel* p = pThis->m_pPanel.load(std::memory_order_acquire);
         if (!p)
         {
             cb->Success("{\"url\":\"\"}");

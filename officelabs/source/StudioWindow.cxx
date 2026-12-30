@@ -121,7 +121,7 @@ public:
         config.js_cancel_function = "cefQueryCancel";
         m_router = CefMessageRouterBrowserSide::Create(config);
 
-        m_handler = std::make_unique<WebViewMessageHandler>(nullptr);
+        m_handler = std::make_shared<WebViewMessageHandler>(nullptr);
         m_router->AddHandler(m_handler.get(), true);
     }
 
@@ -288,7 +288,7 @@ public:
 
 private:
     CefRefPtr<CefMessageRouterBrowserSide> m_router;
-    std::unique_ptr<WebViewMessageHandler> m_handler;
+    std::shared_ptr<WebViewMessageHandler> m_handler;
 
     IMPLEMENT_REFCOUNTING(StudioClient);
     DISALLOW_COPY_AND_ASSIGN(StudioClient);

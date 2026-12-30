@@ -151,7 +151,7 @@ struct PerFrameCefState
     CefRefPtr<CefBrowser>                        browser;
     std::unique_ptr<officelabs::INativeCefHost>  host;
     CefRefPtr<CefMessageRouterBrowserSide>       messageRouter;
-    std::unique_ptr<officelabs::WebViewMessageHandler> messageHandler;
+    std::shared_ptr<officelabs::WebViewMessageHandler> messageHandler;
     CefRefPtr<CefClient>                         client;
     SfxObjectShell*                              lastDocShell = nullptr;
     bool                                         browserCreated = false;
@@ -616,9 +616,14 @@ static void releaseFrameState(PerFrameCefState& state)
     // The client (held by the browser until its close completes) still
     // routes renderer messages to the router while CefShutdown() pumps;
     // unregister the handler before destroying it, or the next cefQuery
-    // dispatches into freed memory (crash on restart, #160).
-    if (state.messageRouter && state.messageHandler)
-        state.messageRouter->RemoveHandler(state.messageHandler.get());
+    // dispatches into freed memory (crash on restart, #160). Answers that are
+    // queued already keep it alive, and find no panel.
+    if (state.messageHandler)
+    {
+        state.messageHandler->setPanel(nullptr);
+        if (state.messageRouter)
+            state.messageRouter->RemoveHandler(state.messageHandler.get());
+    }
 
     if (state.browser)
     {
@@ -659,15 +664,6 @@ void WebViewPanel::eraseFrameState(NativeWindowHandle hFrame)
         }
         if (state.client)
             static_cast<WebViewCefClient*>(state.client.get())->setPanel(nullptr);
-        if (state.messageHandler)
-        {
-            state.messageHandler->setPanel(nullptr);
-            if (state.messageRouter)
-                state.messageRouter->RemoveHandler(state.messageHandler.get());
-            // Answers for the page that are queued already use the handler.
-            postToVclThread([pHandler = std::shared_ptr<WebViewMessageHandler>(
-                                 std::move(state.messageHandler))]() {});
-        }
         releaseFrameState(state);
     }
 #else
@@ -866,7 +862,7 @@ void WebViewPanel::initCefBrowser()
     config.js_cancel_function = "cefQueryCancel";
     state.messageRouter = CefMessageRouterBrowserSide::Create(config);
 
-    state.messageHandler = std::make_unique<WebViewMessageHandler>(this);
+    state.messageHandler = std::make_shared<WebViewMessageHandler>(this);
     state.messageRouter->AddHandler(state.messageHandler.get(), true);
 
     state.client = new WebViewCefClient(this, state.messageRouter);
