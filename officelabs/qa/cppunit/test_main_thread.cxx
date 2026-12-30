@@ -15,34 +15,30 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
+#include <memory>
 #include <thread>
 
 namespace
 {
 class MainThreadTest : public test::BootstrapFixture
 {
-public:
-    // GIVEN two programs on threads of their own, one of them yielding all the time WHEN the other
-    // one asks for a call on the main thread THEN the call runs there. On macOS the yielding
-    // thread gets hold of the call first.
-    void testCallRunsOnTheMainThreadWhoeverDispatchesIt()
+    /// Two programs on threads of their own: one asks for something, the other one yields until
+    /// that is done. On macOS the yielding thread gets hold of the call first.
+    static void askWhileAnotherThreadYields(const std::function<void()>& rAsk,
+                                            const std::atomic<bool>& rDone)
     {
-        std::atomic<bool> bCalled(false);
-        std::atomic<bool> bOnMainThread(false);
         std::atomic<int> nRunning(2);
 
         std::thread aCaller([&] {
-            officelabs::runOnMainThread([&] {
-                bOnMainThread = Application::IsMainThread();
-                bCalled = true;
-            });
+            rAsk();
             --nRunning;
         });
         std::thread aYielding([&] {
             // Not before the call is posted: with nothing to dispatch, yielding waits for the main
             // thread.
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            while (!bCalled)
+            while (!rDone)
             {
                 SolarMutexGuard aGuard;
                 Application::Reschedule(true);
@@ -64,12 +60,71 @@ public:
         }
         aCaller.join();
         aYielding.join();
+    }
+
+public:
+    // GIVEN another thread that yields all the time WHEN a thread asks for a call on the main
+    // thread and waits THEN the call runs there.
+    void testCallRunsOnTheMainThreadWhoeverDispatchesIt()
+    {
+        std::atomic<bool> bCalled(false);
+        std::atomic<bool> bOnMainThread(false);
+
+        askWhileAnotherThreadYields(
+            [&] {
+                officelabs::runOnMainThread([&] {
+                    bOnMainThread = Application::IsMainThread();
+                    bCalled = true;
+                });
+            },
+            bCalled);
+
+        CPPUNIT_ASSERT(bOnMainThread);
+    }
+
+    // GIVEN another thread that yields all the time WHEN a thread posts a call THEN the call runs
+    // on the main thread.
+    void testPostedCallRunsOnTheMainThread()
+    {
+        std::atomic<bool> bCalled(false);
+        std::atomic<bool> bOnMainThread(false);
+
+        askWhileAnotherThreadYields(
+            [&] {
+                officelabs::postToVclThread([&] {
+                    bOnMainThread = Application::IsMainThread();
+                    bCalled = true;
+                });
+            },
+            bCalled);
+
+        CPPUNIT_ASSERT(bOnMainThread);
+    }
+
+    // GIVEN another thread that yields all the time WHEN a thread posts a call that owns something
+    // THEN that is let go on the main thread. It can be a window.
+    void testPostedCallLetsGoOnTheMainThread()
+    {
+        std::atomic<bool> bGone(false);
+        std::atomic<bool> bOnMainThread(false);
+
+        askWhileAnotherThreadYields(
+            [&] {
+                std::shared_ptr<void> pOwned(nullptr, [&](void*) {
+                    bOnMainThread = Application::IsMainThread();
+                    bGone = true;
+                });
+                officelabs::postToVclThread([pOwned = std::move(pOwned)] {});
+            },
+            bGone);
 
         CPPUNIT_ASSERT(bOnMainThread);
     }
 
     CPPUNIT_TEST_SUITE(MainThreadTest);
     CPPUNIT_TEST(testCallRunsOnTheMainThreadWhoeverDispatchesIt);
+    CPPUNIT_TEST(testPostedCallRunsOnTheMainThread);
+    CPPUNIT_TEST(testPostedCallLetsGoOnTheMainThread);
     CPPUNIT_TEST_SUITE_END();
 };
 

@@ -7,10 +7,12 @@
 #ifndef INCLUDED_OFFICELABS_MAINTHREAD_HXX
 #define INCLUDED_OFFICELABS_MAINTHREAD_HXX
 
+#include <tools/link.hxx>
 #include <vcl/svapp.hxx>
 #include <vcl/threadex.hxx>
 
 #include <functional>
+#include <memory>
 
 namespace officelabs {
 
@@ -25,6 +27,23 @@ inline void runOnMainThread(const std::function<void()>& rCall)
         else
             runOnMainThread(rCall);
     });
+}
+
+inline void dispatchPostedCall(void* pData, void*)
+{
+    runOnMainThread([pData]() {
+        const std::unique_ptr<std::function<void()>> pCall(
+            static_cast<std::function<void()>*>(pData));
+        (*pCall)();
+    });
+}
+
+/// Runs the call later on the main thread, and lets go there of what it holds.
+/// Of two calls the second one can be first, if another thread dispatches them.
+inline void postToVclThread(std::function<void()> aCall)
+{
+    auto* pCall = new std::function<void()>(std::move(aCall));
+    Application::PostUserEvent(LINK_NONMEMBER(pCall, dispatchPostedCall));
 }
 
 } // namespace officelabs

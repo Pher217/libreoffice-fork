@@ -5,6 +5,7 @@
 #include <officelabs/AgentIdentity.hxx>
 #include <officelabs/ConsentFront.hxx>
 #include <officelabs/ConsentPolicy.hxx>
+#include <officelabs/MainThread.hxx>
 
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
@@ -28,19 +29,6 @@
 namespace officelabs {
 
 namespace {
-
-void VclDispatchCb(void* pData, void*)
-{
-    auto* pFn = static_cast<std::function<void()>*>(pData);
-    (*pFn)();
-    delete pFn;
-}
-
-void postToVclThread(std::function<void()> fn)
-{
-    auto* pData = new std::function<void()>(std::move(fn));
-    Application::PostUserEvent(LINK_NONMEMBER(pData, VclDispatchCb));
-}
 
 const long HTTP_TIMEOUT_SECONDS = 10;
 

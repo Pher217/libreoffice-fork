@@ -181,24 +181,6 @@ bool isAlive(const officelabs::WebViewPanel* pPanel)
 // ============================================================
 namespace {
 
-// Helper: invoke a std::function on VCL thread via PostUserEvent
-void VclDispatchCb(void* pData, void*)
-{
-    auto* pFn = static_cast<std::function<void()>*>(pData);
-    officelabs::runOnMainThread(*pFn);
-    delete pFn;
-}
-
-void postToVclThread(std::function<void()> fn)
-{
-    auto* pData = new std::function<void()>(std::move(fn));
-    Application::PostUserEvent(LINK_NONMEMBER(pData, VclDispatchCb));
-}
-
-} // anonymous namespace
-
-namespace {
-
 // Minimal helpers for the load-error fallback page.
 
 static std::string htmlEscape(const std::string& rInput)

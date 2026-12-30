@@ -24,12 +24,12 @@
 #include <officelabs/BrowserStorage.hxx>
 #include <officelabs/ConsentBridge.hxx>
 #include <officelabs/InlineCompletionEligibility.hxx>
+#include <officelabs/MainThread.hxx>
 
 #include <vcl/officelabstheme.hxx>
 
 #include <sal/log.hxx>
 #include <vcl/svapp.hxx>
-#include <tools/link.hxx>
 
 #include <com/sun/star/task/OfficeRestartManager.hpp>
 #include <com/sun/star/task/XInteractionHandler.hpp>
@@ -42,24 +42,6 @@
 #include <chrono>
 #include <functional>
 #include <mutex>
-
-namespace {
-
-// Helper: invoke a std::function on VCL thread via PostUserEvent
-void VclDispatchCb(void* pData, void*)
-{
-    auto* pFn = static_cast<std::function<void()>*>(pData);
-    (*pFn)();
-    delete pFn;
-}
-
-void postToVclThread(std::function<void()> fn)
-{
-    auto* pData = new std::function<void()>(std::move(fn));
-    Application::PostUserEvent(LINK_NONMEMBER(pData, VclDispatchCb));
-}
-
-} // anonymous namespace
 
 namespace officelabs {
 
