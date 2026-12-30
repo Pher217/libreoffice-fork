@@ -37,6 +37,7 @@ $(eval $(call gb_CppunitTest_set_include,officelabs_controller,\
 ))
 
 $(eval $(call gb_CppunitTest_add_exception_objects,officelabs_controller, \
+    officelabs/qa/cppunit/test_panel_menu \
     officelabs/qa/cppunit/test_webview_message_handler \
 ))
 

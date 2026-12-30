@@ -56,6 +56,7 @@
 #include <officelabs/OfficelabsBrowserApp.hxx>
 #include <officelabs/PanelHostVisibility.hxx>
 #include <officelabs/PanelKeys.hxx>
+#include <officelabs/PanelMenu.hxx>
 #include <officelabs/StudioWindow.hxx>
 
 #include <sfx2/bindings.hxx>
@@ -259,6 +260,7 @@ private:
 // ============================================================
 class WebViewCefClient final : public CefClient,
                                 public CefCommandHandler,
+                                public CefContextMenuHandler,
                                 public CefLifeSpanHandler,
                                 public CefRequestHandler,
                                 public CefResourceRequestHandler,
@@ -289,6 +291,7 @@ public:
 
     // CefClient
     CefRefPtr<CefCommandHandler> GetCommandHandler() override { return this; }
+    CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
     CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
     CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
@@ -303,6 +306,14 @@ public:
     {
         SAL_INFO("officelabs.cef", "Blocked Chrome command " << command_id);
         return true;
+    }
+
+    // CefContextMenuHandler
+    void OnBeforeContextMenu(CefRefPtr<CefBrowser> /*browser*/, CefRefPtr<CefFrame> /*frame*/,
+                             CefRefPtr<CefContextMenuParams> /*params*/,
+                             CefRefPtr<CefMenuModel> model) override
+    {
+        keepPanelMenuCommands(*model);
     }
 
     // CefKeyboardHandler — intercept LO-bound hotkeys before CEF handles them.
