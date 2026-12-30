@@ -89,6 +89,8 @@ sfx2/source/dialog/backingwindow.hxx
 sfx2/uiconfig/ui/startcenter.ui
 framework/source/helper/titlebarupdate.cxx
 shell/source/win32/jumplist/JumpList.cxx
+# macOS: why the app asks for folders and cloud drives (core#301).
+sysui/desktop/macosx/Info.plist.in
 # Help menu cut to OfficeLabs Help, LibreOffice Help, About (project#303): What's
 # This, Get Help Online, Send Feedback, Safe Mode, Get Involved, Donation and
 # License Information are removed from the tabbed interface. Keep them removed.
