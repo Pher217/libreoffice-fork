@@ -129,11 +129,38 @@ public:
         CPPUNIT_ASSERT(!isOpenableExternalUrl(u"https://example.com/\"onload=alert(1)"_ustr));
     }
 
-    // GIVEN an https URL with an embedded semicolon WHEN checked THEN it is
-    // rejected.
-    void testOpenableUrlRejectsEmbeddedSemicolon()
+    // The next three lists are the same on the page: cefBridge.test.ts (core#246).
+    // GIVEN an https URL with & and ; WHEN checked THEN it is openable.
+    void testOpenableUrlAcceptsAmpersandAndSemicolon()
     {
-        CPPUNIT_ASSERT(!isOpenableExternalUrl(u"https://example.com/;rm -rf /"_ustr));
+        for (const OUString& rUrl :
+             { u"https://example.com/search?q=swiss+law&hl=de&page=2"_ustr,
+               u"https://example.com/list;jsessionid=1A2B?sort=name;order=asc"_ustr,
+               u"https://example.com/a?b=1&amp;c=2#d&e;f"_ustr })
+            CPPUNIT_ASSERT_MESSAGE(rUrl.toUtf8().getStr(), isOpenableExternalUrl(rUrl));
+    }
+
+    // GIVEN one of the other metacharacters after & and ; WHEN checked THEN
+    // the URL is rejected.
+    void testOpenableUrlRejectsOtherMetacharacters()
+    {
+        for (const sal_Unicode c : { '`', '|', '$', '<', '>', '"', '\'', '\\' })
+        {
+            const OUString sUrl = u"https://example.com/?a=1&b=2;c="_ustr + OUStringChar(c);
+            CPPUNIT_ASSERT_MESSAGE(sUrl.toUtf8().getStr(), !isOpenableExternalUrl(sUrl));
+        }
+    }
+
+    // GIVEN whitespace or a control character after & and ; WHEN checked THEN
+    // the URL is rejected.
+    void testOpenableUrlRejectsWhitespaceAndControlCharacters()
+    {
+        for (const sal_Unicode c : { 0x20, 0x09, 0x0a, 0x0d, 0x00, 0x1f, 0x7f })
+        {
+            const OUString sUrl
+                = u"https://example.com/?a=1&b=2;c="_ustr + OUStringChar(c) + u"d"_ustr;
+            CPPUNIT_ASSERT_MESSAGE(OString::number(c).getStr(), !isOpenableExternalUrl(sUrl));
+        }
     }
 
     // GIVEN an https URL with an embedded backtick WHEN checked THEN it is
@@ -293,7 +320,9 @@ public:
     CPPUNIT_TEST(testOpenableUrlRejectsJavascriptScheme);
     CPPUNIT_TEST(testOpenableUrlRejectsDataScheme);
     CPPUNIT_TEST(testOpenableUrlRejectsEmbeddedQuote);
-    CPPUNIT_TEST(testOpenableUrlRejectsEmbeddedSemicolon);
+    CPPUNIT_TEST(testOpenableUrlAcceptsAmpersandAndSemicolon);
+    CPPUNIT_TEST(testOpenableUrlRejectsOtherMetacharacters);
+    CPPUNIT_TEST(testOpenableUrlRejectsWhitespaceAndControlCharacters);
     CPPUNIT_TEST(testOpenableUrlRejectsEmbeddedBacktick);
     CPPUNIT_TEST(testOpenableUrlRejectsControlCharacter);
     CPPUNIT_TEST(testOpenableUrlRejectsEmpty);

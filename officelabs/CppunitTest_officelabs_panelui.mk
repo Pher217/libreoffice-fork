@@ -10,6 +10,7 @@
 $(eval $(call gb_CppunitTest_CppunitTest,officelabs_panelui))
 
 $(eval $(call gb_CppunitTest_add_exception_objects,officelabs_panelui, \
+	officelabs/qa/cppunit/test_open_external_url \
 	officelabs/qa/cppunit/test_webviewpanel_ui \
 ))
 

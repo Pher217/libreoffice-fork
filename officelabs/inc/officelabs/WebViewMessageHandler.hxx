@@ -55,8 +55,8 @@ OFFICELABS_DLLPUBLIC std::string buildActiveThemeJson(const std::string& themeNa
 
 /// True when |rUrl| is safe to hand to the OS's URL opener for
 /// openExternalUrl: well-formed https, no control characters, no
-/// whitespace, no shell/URI metacharacters, and no longer than
-/// kMaxOpenableExternalUrlLength. Split out from handleOpenExternalUrl so
+/// whitespace, no shell/URI metacharacters other than & and ;, and no longer
+/// than kMaxOpenableExternalUrlLength. Split out from handleOpenExternalUrl so
 /// it is unit-testable without a CefBrowser/CefFrame.
 /// A page that reaches this handler is untrusted content -- this is the
 /// only gate before the URL is opened, so reject rather than best-effort.

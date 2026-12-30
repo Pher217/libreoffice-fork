@@ -169,9 +169,9 @@ constexpr sal_Int32 kMaxOpenableExternalUrlLength = 2048;
 
 bool isOpenableExternalUrl(const OUString& rUrl)
 {
-    // Opened via the OS's own URL handler (SystemShellExecute, URIS_ONLY),
-    // never a shell -- but a page that reaches this handler is untrusted
-    // content, and this is the only check before that handoff. https only:
+    // Opened via the OS's own URL handler (SystemShellExecute, URIS_ONLY). A
+    // page that reaches this handler is untrusted content, and this is the
+    // only check before that handoff. https only:
     // file://, javascript:, data:, mailto:, a bare path, or anything else
     // either escapes "show the user a page" or hands a native handler
     // attacker-chosen input. The one exception is our own support address,
@@ -189,9 +189,13 @@ bool isOpenableExternalUrl(const OUString& rUrl)
         const sal_Unicode c = rUrl[i];
         // Control characters, whitespace, and URI/shell metacharacters have
         // no place in a well-formed https URL -- reject rather than try to
-        // enumerate every unsafe scheme or encoding trick.
+        // enumerate every unsafe scheme or encoding trick. Except & and ;,
+        // query strings are full of them (core#246): Windows takes the address
+        // as it is (ShellExecuteExW), macOS and Linux put it into a command
+        // line for sh with a backslash before each character that is not a
+        // letter, a digit, / or . (test_open_external_url.cxx).
         if (c <= 0x20 || c == 0x7f
-            || c == '`' || c == ';' || c == '|' || c == '&' || c == '$'
+            || c == '`' || c == '|' || c == '$'
             || c == '<' || c == '>' || c == '"' || c == '\'' || c == '\\')
             return false;
     }
@@ -689,7 +693,7 @@ bool shellOpenExternalUrl(const OUString& rUrl)
 // renders remote/untrusted content into. isOpenableExternalUrl() is the
 // only gate; SystemShellExecute + URIS_ONLY is the same cross-platform
 // mechanism LibreOffice's own hyperlink control uses
-// (vcl/source/control/fixedhyper.cxx), never a shell.
+// (vcl/source/control/fixedhyper.cxx).
 //
 // Like requestOfficeRestart this touches no document and no panel, so it is
 // dispatched to the VCL thread purely to keep UNO component-context calls
