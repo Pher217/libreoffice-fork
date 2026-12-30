@@ -153,6 +153,9 @@ vcl/inc/osx/salnsmenu.h
 vcl/osx/salnativewidgets.cxx
 vcl/osx/salnsmenu.mm
 vcl/osx/vclnsapp.mm
+# macOS main loop: looks for posted events once more before it sleeps, else a quit or
+# a close over UNO can hang until the next key or mouse event (project#485).
+vcl/osx/salinst.cxx
 vcl/win/app/salinst.cxx
 vcl/win/gdi/salgdi.cxx
 vcl/win/window/salframe.cxx
