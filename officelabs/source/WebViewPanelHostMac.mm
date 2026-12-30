@@ -51,6 +51,27 @@
 
 namespace officelabs {
 
+/// The views that were taken out of their windows, until they are gone.
+static NSPointerArray* removedViews()
+{
+    static NSPointerArray* pViews = [[NSPointerArray weakObjectsPointerArray] retain];
+    return pViews;
+}
+
+int heldCefHostViews()
+{
+    int nHeld = 0;
+    @autoreleasepool
+    {
+        for (NSUInteger i = 0; i < [removedViews() count]; ++i)
+        {
+            if ([removedViews() pointerAtIndex:i])
+                ++nHeld;
+        }
+    }
+    return nHeld;
+}
+
 class WebViewPanelHostMac final : public INativeCefHost
 {
 public:
@@ -221,6 +242,7 @@ private:
                 while ([[m_pChildView subviews] count] > 0)
                     [[[m_pChildView subviews] lastObject] removeFromSuperview];
                 [m_pChildView removeFromSuperview];
+                [removedViews() addPointer:m_pChildView];
             }
 #if !__has_feature(objc_arc)
             [m_pChildView release];

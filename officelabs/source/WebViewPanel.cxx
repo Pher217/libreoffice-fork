@@ -699,8 +699,8 @@ void WebViewPanel::cleanupPersistentBrowser()
 #ifdef MACOSX
     // Closing needs the message loop, and this thread is it. Those of frames that were closed just
     // before may not be done either. Bounded, so that a browser that hangs does not hold up the
-    // end of the office.
-    for (int i = 0; s_nBrowsers > 0 && !IsInCefPump() && i < 300; ++i)
+    // end of the office, and not for one that cannot close now.
+    for (int i = 0; s_nBrowsers > heldCefHostViews() && !IsInCefPump() && i < 300; ++i)
         studioWindowPumpNativeEvents(0.01);
     if (s_nBrowsers > 0)
         SAL_WARN("officelabs.cef", s_nBrowsers << " browsers are not closed");
