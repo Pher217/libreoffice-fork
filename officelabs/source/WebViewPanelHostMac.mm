@@ -144,7 +144,12 @@ public:
                                fromView:nil]
             : screenRect; // defensive fallback if not yet attached to a window
 
-        @autoreleasepool { [m_pChildView setFrame:targetRect]; }
+        // It was hidden while another deck was open.
+        @autoreleasepool
+        {
+            [m_pChildView setFrame:targetRect];
+            [m_pChildView setHidden:NO];
+        }
     }
 
     void show() override
