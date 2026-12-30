@@ -23,6 +23,7 @@
 #include <officelabs/CefCachePath.hxx>
 #include <officelabs/CefDebugPort.hxx>
 #include <officelabs/CefInit.hxx>
+#include <officelabs/MainThread.hxx>
 #include <officelabs/WebViewPanel.hxx>
 #include <officelabs/StudioWindow.hxx>
 
@@ -73,14 +74,15 @@ std::optional<CefScopedLibraryLoader> g_oLibraryLoader;
 #endif
 
 // Drives CefShutdown() on the main thread during normal LibreOffice
-// termination. CEF is initialized with multi_threaded_message_loop = true,
-// so CefShutdown() must run on the thread that called CefInitialize, while
-// the process is still alive. Leaving it to the CefInit static destructor
-// runs it during CRT teardown after main() returns, racing CEF's worker
-// threads and firing the libcef int3 (BREAKPOINT_80000003) on close. This
-// listener fires synchronously on the main thread from Desktop::terminate(),
-// before static destruction. The static-dtor shutdown() stays as an
-// idempotent fallback (guarded by m_bInitialized).
+// termination. CefShutdown() must run on the thread that called
+// CefInitialize, while the process is still alive. Leaving it to the CefInit
+// static destructor runs it during CRT teardown after main() returns, racing
+// CEF's worker threads and firing the libcef int3 (BREAKPOINT_80000003) on
+// close. This listener fires synchronously from Desktop::terminate(), before
+// static destruction, on whichever thread called that: a program that quits
+// the office over UNO does it on a worker thread (project#485). The
+// static-dtor shutdown() stays as an idempotent fallback (guarded by
+// m_bInitialized).
 class CefTerminateListener
     : public cppu::WeakImplHelper<css::frame::XTerminateListener>
 {
@@ -91,7 +93,7 @@ public:
     void SAL_CALL notifyTermination(const css::lang::EventObject&) override
     {
         officelabs::BundledAgent::stop();
-        officelabs::CefInit::instance().shutdown();
+        officelabs::runOnMainThread([]() { officelabs::CefInit::instance().shutdown(); });
     }
 
     // XEventListener

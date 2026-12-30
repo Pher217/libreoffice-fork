@@ -52,6 +52,7 @@
 #include <officelabs/WebViewMessageHandler.hxx>
 #include <officelabs/DocumentController.hxx>
 #include <officelabs/InlineCompletionController.hxx>
+#include <officelabs/MainThread.hxx>
 #include <officelabs/OfficelabsBrowserApp.hxx>
 #include <officelabs/PanelHostVisibility.hxx>
 #include <officelabs/PanelKeys.hxx>
@@ -66,7 +67,6 @@
 #include <vcl/syschild.hxx>
 #include <vcl/sysdata.hxx>
 #include <vcl/syswin.hxx>
-#include <vcl/threadex.hxx>
 #include <vcl/vclevent.hxx>
 #include <sal/log.hxx>
 #include <rtl/bootstrap.hxx>
@@ -131,7 +131,7 @@ IMPL_LINK(FrameWatcher, WindowEventHdl, VclWindowEvent&, rEvent, void)
         return;
     // A program can close a document from any thread, the browser and its view belong to this one.
     const officelabs::NativeWindowHandle hFrame = m_hFrame;
-    vcl::solarthread::syncExecute(
+    officelabs::runOnMainThread(
         [hFrame]() { officelabs::WebViewPanel::eraseFrameState(hFrame); }); // deletes this
 }
 
@@ -185,7 +185,7 @@ namespace {
 void VclDispatchCb(void* pData, void*)
 {
     auto* pFn = static_cast<std::function<void()>*>(pData);
-    (*pFn)();
+    officelabs::runOnMainThread(*pFn);
     delete pFn;
 }
 
@@ -361,6 +361,8 @@ public:
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override
     {
 #ifdef MACOSX
+        // The message loop of CEF runs without it, and a program can close the document meanwhile.
+        SolarMutexGuard aGuard;
         // The frame may have been closed in the meantime, then nobody else will close this one.
         // It may also be without a panel for a moment, while a chart is being edited.
         const auto itState
@@ -732,21 +734,20 @@ WebViewPanel::WebViewPanel(weld::Widget* pParent, SfxBindings* pBindings)
     // Initialize CEF if needed, then determine whether to init a new browser
     // or reattach to an existing one for this frame. The frame handle is not
     // yet known here — initOrReattachCefBrowser() resolves it after layout.
-    bool bCefOk = CefInit::instance().initialize();
-    if (!bCefOk)
-    {
-        SAL_WARN("officelabs.cef", "CEF init failed - showing the error label");
-        m_xBuilder->weld_widget(u"cef_container"_ustr)->hide();
-        m_xBuilder->weld_label(u"cef_error"_ustr)->show();
-        return;
-    }
-
-    // Defer CEF browser creation to allow sidebar layout to complete.
-    // Then force the frame to re-layout so the sidebar deck picks up the
-    // correct dimensions.
+    // Deferred to allow sidebar layout to complete, and because a program can
+    // load a document on any thread, while CEF stays on the one it was
+    // started on. Then force the frame to re-layout so the sidebar deck picks
+    // up the correct dimensions.
     postToVclThread([this]() {
         if (!isAlive(this))
             return;
+        if (!CefInit::instance().initialize())
+        {
+            SAL_WARN("officelabs.cef", "CEF init failed - showing the error label");
+            m_xBuilder->weld_widget(u"cef_container"_ustr)->hide();
+            m_xBuilder->weld_label(u"cef_error"_ustr)->show();
+            return;
+        }
         initOrReattachCefBrowser();
 
         // Option C: force the frame to re-layout once CEF has attached.
@@ -757,6 +758,19 @@ WebViewPanel::WebViewPanel(weld::Widget* pParent, SfxBindings* pBindings)
         m_nReattachGraceTicks = 10;
         syncCefWindowSize();
     });
+}
+
+/// The last document closed: no panel is left to hide the host, and it would
+/// stay over the Start Center (project#399). Deliberately NOT
+/// hasOpenDocument(): during frame teardown m_pBindings' dispatcher and view
+/// frame may already be gone. The multi-window case is covered by the Start
+/// Center panel's own syncCefWindowSize(), which judges per frame. OLE
+/// in-place activation keeps the document shell.
+static void hideHostWithoutDocument(NativeWindowHandle hFrame)
+{
+    const auto itState = s_perFrameState.find(hFrame);
+    if (itState != s_perFrameState.end() && itState->second.host && !SfxObjectShell::Current())
+        itState->second.host->hide();
 }
 
 WebViewPanel::~WebViewPanel()
@@ -784,14 +798,12 @@ WebViewPanel::~WebViewPanel()
         if (state.host)
             state.host->setPanel(nullptr);
 
-        // The last document closed: no panel is left to hide the host, and it
-        // would stay over the Start Center (project#399). Deliberately NOT
-        // hasOpenDocument(): during frame teardown m_pBindings' dispatcher and
-        // view frame may already be gone. The multi-window case is covered by
-        // the Start Center panel's own syncCefWindowSize(), which judges per
-        // frame. OLE in-place activation keeps the document shell.
-        if (state.host && !SfxObjectShell::Current())
-            state.host->hide();
+        // A program can close the document on any thread, the host belongs to
+        // the main one (project#485).
+        if (Application::IsMainThread())
+            hideHostWithoutDocument(m_hFrameHandle);
+        else
+            postToVclThread([hFrame = m_hFrameHandle]() { hideHostWithoutDocument(hFrame); });
     }
 
     // Otherwise keep the native host WHERE IT IS during the destroy/recreate
