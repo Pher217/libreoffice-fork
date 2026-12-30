@@ -23,6 +23,7 @@
 #include <osl/diagnose.h>
 #include <cppuhelper/implbase.hxx>
 #include <cppuhelper/supportsservice.hxx>
+#include <unotools/brandtext.hxx>
 #include <unotools/configmgr.hxx>
 #include <comphelper/processfactory.hxx>
 #include <comphelper/unwrapargs.hxx>
@@ -95,7 +96,7 @@ static OUString ReplaceProductNameHookProc( const OUString& rStr )
     static const OUString sExtension = utl::ConfigManager::getProductExtension();
     static const OUString sOOOVendor = utl::ConfigManager::getVendor();
 
-    OUString sRet = rStr.replaceAll( "%PRODUCTNAME", sProductName );
+    OUString sRet = utl::withoutVersion(rStr).replaceAll( "%PRODUCTNAME", sProductName );
     sRet = sRet.replaceAll( "%PRODUCTVERSION", sVersion );
     sRet = sRet.replaceAll( "%ABOUTBOXPRODUCTVERSIONSUFFIX", sAboutBoxVersionSuffix );
     sRet = sRet.replaceAll( "%ABOUTBOXPRODUCTVERSION", sAboutBoxVersion );
@@ -219,10 +220,7 @@ void ServiceImpl::startExecuteModal(
             if (! InitVCL() )
                 throw RuntimeException( u"Cannot initialize VCL!"_ustr,
                                         static_cast<OWeakObject *>(this) );
-            Application::SetDisplayName(
-                utl::ConfigManager::getProductName() +
-                " " +
-                utl::ConfigManager::getProductVersion());
+            Application::SetDisplayName(utl::ConfigManager::getProductName());
             ExtensionCmdQueue::syncRepositories( m_xComponentContext );
         }
     }

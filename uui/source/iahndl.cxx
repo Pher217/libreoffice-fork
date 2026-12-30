@@ -1127,10 +1127,7 @@ UUIInteractionHelper::handleBrokenPackageRequest(
     else
         return;
 
-    OUString title(
-        utl::ConfigManager::getProductName() +
-        " " +
-        utl::ConfigManager::getProductVersion() );
+    OUString title(utl::ConfigManager::getProductName());
 
     uno::Reference<awt::XWindow> xParent = getParentXWindow();
     switch (executeMessageBox(Application::GetFrameWeld(xParent), title, aMessage, eMessageType))

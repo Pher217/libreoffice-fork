@@ -22,11 +22,13 @@
 #include <cassert>
 
 #include <about.hxx>
+#include <productversion.hxx>
 
 #include <osl/process.h> //osl_getProcessLocale
 #include <rtl/bootstrap.hxx>
 #include <sal/log.hxx> //SAL_WARN
 #include <tools/color.hxx>
+#include <tools/stream.hxx>
 #include <vcl/graph.hxx> //Graphic
 #include <vcl/settings.hxx> //GetSettings
 #include <vcl/svapp.hxx> //Application::
@@ -149,14 +151,29 @@ bool AboutDialog::IsStringValidGitHash(std::u16string_view hash)
                        [](auto& rSymbol) { return std::isxdigit(rSymbol); });
 }
 
+static OUString GetOwnVersion()
+{
+    OUString aUrl(u"$BRAND_BASE_DIR/program/officelabs-ui/officelabs-source.json"_ustr);
+    rtl::Bootstrap::expandMacros(aUrl);
+    SvFileStream aFile(aUrl, StreamMode::STD_READ);
+    return productVersionFromStamp(read_uInt8s_ToOString(aFile, aFile.remainingSize()));
+}
+
 OUString AboutDialog::GetVersionString()
 {
     OUString arch;
     auto const ok = rtl::Bootstrap::get(u"_ARCH"_ustr, arch);
     assert(ok);
     (void)ok;
-    return CuiResId(TranslateId(nullptr, "%ABOUTBOXPRODUCTVERSION%ABOUTBOXPRODUCTVERSIONSUFFIX"))
-           + " (" + arch + ")";
+    const OUString sBasedOn
+        = CuiResId(RID_CUISTR_ABOUT_LIBREOFFICE_VERSION)
+              .replaceFirst("$VERSION", utl::ConfigManager::getProductVersion())
+          + " (" + arch + ")";
+
+    const OUString sOwnVersion = GetOwnVersion();
+    if (sOwnVersion.isEmpty())
+        return sBasedOn;
+    return utl::ConfigManager::getProductName() + " " + sOwnVersion + "\n" + sBasedOn;
 }
 
 OUString AboutDialog::GetBuildString()

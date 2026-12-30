@@ -92,6 +92,7 @@
 #include <comphelper/backupfilehelper.hxx>
 #include <uno/current_context.hxx>
 #include <unotools/bootstrap.hxx>
+#include <unotools/brandtext.hxx>
 #include <unotools/configmgr.hxx>
 #include <unotools/moduleoptions.hxx>
 #include <unotools/localfilehelper.hxx>
@@ -434,7 +435,7 @@ OUString ReplaceStringHookProc( const OUString& rStr )
         sAboutBoxVersionSuffix(utl::ConfigManager::getAboutBoxProductVersionSuffix()),
         sExtension(utl::ConfigManager::getProductExtension());
 
-    OUString sRet(rStr);
+    OUString sRet(utl::withoutVersion(rStr));
     if (sRet.indexOf("%PRODUCT") != -1 || sRet.indexOf("%ABOUTBOX") != -1)
     {
         sRet = sRet.replaceAll( "%PRODUCTNAME", sBrandName );
