@@ -44,6 +44,7 @@
 #include <shellio.hxx>
 #include <poolfmt.hxx>
 #include <SwXMLTextBlocks.hxx>
+#include <swunohelper.hxx>
 #include <swerror.h>
 
 using namespace ::com::sun::star;
@@ -77,8 +78,11 @@ SwXMLTextBlocks::SwXMLTextBlocks( const OUString& rFile )
 
     try
     {
-        refStg  = comphelper::OStorageHelper::GetStorageFromURL( rFile, embed::ElementModes::READWRITE );
-        m_bReadOnly = false;
+        if (!SWUnoHelper::IsInReadOnlyInstallation(rFile))
+        {
+            refStg  = comphelper::OStorageHelper::GetStorageFromURL( rFile, embed::ElementModes::READWRITE );
+            m_bReadOnly = false;
+        }
     }
     catch(const uno::Exception&)
     {
@@ -452,6 +456,9 @@ bool SwXMLTextBlocks::PutMuchEntries( bool bOn )
 
 ErrCode SwXMLTextBlocks::OpenFile( bool bRdOnly )
 {
+    if (!bRdOnly && SWUnoHelper::IsInReadOnlyInstallation(m_aFile))
+        return ErrCode(1);
+
     ErrCode nRet = ERRCODE_NONE;
     try
     {

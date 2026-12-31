@@ -8,6 +8,7 @@
 */
 #include <test/bootstrapfixture.hxx>
 
+#include <osl/file.hxx>
 #include <tools/urlobj.hxx>
 #include <sfx2/app.hxx>
 #include <unotools/tempfile.hxx>
@@ -35,6 +36,7 @@ public:
     void TestRemoveGalleryObject();
     void TestChangePositionGalleryObject();
     void TestGetThemeNameFromGalleryTheme();
+    void TestReadOnlyTheme();
 
     CPPUNIT_TEST_SUITE(GalleryObjTest);
 
@@ -48,6 +50,7 @@ public:
     CPPUNIT_TEST(TestRemoveGalleryObject);
     CPPUNIT_TEST(TestChangePositionGalleryObject);
     CPPUNIT_TEST(TestGetThemeNameFromGalleryTheme);
+    CPPUNIT_TEST(TestReadOnlyTheme);
 
     CPPUNIT_TEST_SUITE_END();
 };
@@ -446,6 +449,49 @@ void GalleryObjTest::TestChangePositionGalleryObject()
                                  aURL.GetLastName());
 
     pGallery->ReleaseTheme(pGalleryTheme, aListener);
+}
+
+void GalleryObjTest::TestReadOnlyTheme()
+{
+    // GIVEN a theme with one picture, whose files are read-only
+    std::unique_ptr<utl::TempFileNamed> pTempDir;
+    pTempDir.reset(new utl::TempFileNamed(nullptr, true));
+    CPPUNIT_ASSERT(pTempDir->IsValid());
+    pTempDir->EnableKillingFile();
+    const OUString aGalleryURL = pTempDir->GetURL();
+    static constexpr OUString myThemeName = u"addytesttheme"_ustr;
+    const INetURLObject aPicture(
+        m_directories.getURLFromSrc(u"/svx/qa/unit/gallery/data/galtest1.png"));
+    SfxListener aListener;
+    SfxApplication::GetOrCreate();
+    {
+        std::unique_ptr<Gallery> pGallery(new Gallery(aGalleryURL));
+        CPPUNIT_ASSERT(pGallery->CreateTheme(myThemeName));
+        GalleryTheme* pTheme = pGallery->AcquireTheme(myThemeName, aListener);
+        CPPUNIT_ASSERT(pTheme->InsertURL(aPicture));
+        CPPUNIT_ASSERT_EQUAL(sal_uInt32(1), pTheme->GetObjectCount());
+        pGallery->ReleaseTheme(pTheme, aListener);
+    }
+    const OUString aBase = aGalleryURL + "/" + myThemeName;
+    for (const OUString& rExtension : { u".thm"_ustr, u".sdg"_ustr, u".sdv"_ustr })
+        osl::File::setAttributes(aBase + rExtension, osl_File_Attribute_OwnRead);
+
+    // WHEN a picture is to be added or removed
+    {
+        std::unique_ptr<Gallery> pGallery(new Gallery(aGalleryURL));
+        GalleryTheme* pTheme = pGallery->AcquireTheme(myThemeName, aListener);
+        CPPUNIT_ASSERT(pTheme);
+        CPPUNIT_ASSERT(pTheme->IsReadOnly());
+        CPPUNIT_ASSERT(!pTheme->InsertURL(aPicture));
+        pTheme->RemoveObject(0);
+
+        // THEN the theme is as before
+        CPPUNIT_ASSERT_EQUAL(sal_uInt32(1), pTheme->GetObjectCount());
+        pGallery->ReleaseTheme(pTheme, aListener);
+    }
+    for (const OUString& rExtension : { u".thm"_ustr, u".sdg"_ustr, u".sdv"_ustr })
+        osl::File::setAttributes(aBase + rExtension,
+                                 osl_File_Attribute_OwnRead | osl_File_Attribute_OwnWrite);
 }
 
 void GalleryObjTest::TestGetThemeNameFromGalleryTheme()

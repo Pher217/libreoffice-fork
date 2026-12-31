@@ -418,4 +418,6 @@ const ScAutoFormatData* ScAutoFormat::GetResolvedStyle(const SvxAutoFormatData* 
 
 size_t ScAutoFormat::size() const { return mpImpl->maAutoFormats.size(); }
 
+void ScAutoFormat::Clear() { mpImpl->maAutoFormats.clear(); }
+
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */

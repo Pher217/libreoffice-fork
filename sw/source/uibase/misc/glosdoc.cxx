@@ -170,17 +170,25 @@ std::unique_ptr<SwTextBlocks> SwGlossaries::GetGroupDoc(const OUString &rName,
     return GetGlosDoc( rName, bCreate );
 }
 
+sal_uInt16 SwGlossaries::GetWritablePath(sal_uInt16 nPath) const
+{
+    if (nPath < m_PathArr.size() && SWUnoHelper::IsInReadOnlyInstallation(m_PathArr[nPath]))
+        return o3tl::narrowing<sal_uInt16>(m_PathArr.size() - 1);
+    return nPath;
+}
+
 // Creates a new document with the group name. temporarily also created as file
 // so that groups remain there later (without access).
 bool SwGlossaries::NewGroupDoc(OUString& rGroupName, const OUString& rTitle)
 {
-    const std::u16string_view sNewPath(o3tl::getToken(rGroupName, 1, GLOS_DELIM));
-    sal_uInt16 nNewPath = o3tl::narrowing<sal_uInt16>(o3tl::toInt32(sNewPath));
-    if (static_cast<size_t>(nNewPath) >= m_PathArr.size())
+    const sal_uInt16 nNewPath = GetWritablePath(
+        o3tl::narrowing<sal_uInt16>(o3tl::toInt32(o3tl::getToken(rGroupName, 1, GLOS_DELIM))));
+    if (static_cast<size_t>(nNewPath) >= m_PathArr.size()
+        || SWUnoHelper::IsInReadOnlyInstallation(m_PathArr[nNewPath]))
         return false;
     const OUString sNewFilePath(m_PathArr[nNewPath]);
     const OUString sNewGroup = lcl_CheckFileName(sNewFilePath, o3tl::getToken(rGroupName, 0, GLOS_DELIM))
-        + OUStringChar(GLOS_DELIM) + sNewPath;
+        + OUStringChar(GLOS_DELIM) + OUString::number(nNewPath);
     std::unique_ptr<SwTextBlocks> pBlock = GetGlosDoc( sNewGroup );
     if(pBlock)
     {
@@ -196,7 +204,8 @@ bool    SwGlossaries::RenameGroupDoc(
     const OUString& rOldGroup, OUString& rNewGroup, const OUString& rNewTitle )
 {
     sal_uInt16 nOldPath = o3tl::narrowing<sal_uInt16>(o3tl::toInt32(o3tl::getToken(rOldGroup, 1, GLOS_DELIM)));
-    if (static_cast<size_t>(nOldPath) >= m_PathArr.size())
+    if (static_cast<size_t>(nOldPath) >= m_PathArr.size()
+        || SWUnoHelper::IsInReadOnlyInstallation(m_PathArr[nOldPath]))
         return false;
 
     const OUString sOldFileURL =
@@ -208,8 +217,10 @@ bool    SwGlossaries::RenameGroupDoc(
         return false;
     }
 
-    sal_uInt16 nNewPath = o3tl::narrowing<sal_uInt16>(o3tl::toInt32(o3tl::getToken(rNewGroup, 1, GLOS_DELIM)));
-    if (static_cast<size_t>(nNewPath) >= m_PathArr.size())
+    const sal_uInt16 nNewPath = GetWritablePath(
+        o3tl::narrowing<sal_uInt16>(o3tl::toInt32(o3tl::getToken(rNewGroup, 1, GLOS_DELIM))));
+    if (static_cast<size_t>(nNewPath) >= m_PathArr.size()
+        || SWUnoHelper::IsInReadOnlyInstallation(m_PathArr[nNewPath]))
         return false;
 
     const OUString sNewFileName = lcl_CheckFileName(m_PathArr[nNewPath],
@@ -247,7 +258,8 @@ bool    SwGlossaries::RenameGroupDoc(
 bool SwGlossaries::DelGroupDoc(std::u16string_view rName)
 {
     sal_uInt16 nPath = o3tl::narrowing<sal_uInt16>(o3tl::toInt32(o3tl::getToken(rName, 1, GLOS_DELIM)));
-    if (static_cast<size_t>(nPath) >= m_PathArr.size())
+    if (static_cast<size_t>(nPath) >= m_PathArr.size()
+        || SWUnoHelper::IsInReadOnlyInstallation(m_PathArr[nPath]))
         return false;
     const std::u16string_view sBaseName(o3tl::getToken(rName, 0, GLOS_DELIM));
     const OUString sFileURL = lcl_FullPathName(m_PathArr[nPath], sBaseName);
@@ -492,6 +504,17 @@ OUString SwGlossaries::GetCompleteGroupName( std::u16string_view rGroupName )
             if (sGroupName == o3tl::getToken(sGrpName, 0, GLOS_DELIM))
                 return sGrpName;
         }
+    }
+
+    if (bPathLen)
+    {
+        // A group that was asked for in a read-only folder is in the folder of the user.
+        const sal_uInt16 nPath
+            = o3tl::narrowing<sal_uInt16>(o3tl::toInt32(o3tl::getToken(rGroupName, 1, GLOS_DELIM)));
+        const sal_uInt16 nWritable = GetWritablePath(nPath);
+        if (nWritable != nPath)
+            return GetCompleteGroupName(
+                Concat2View(sGroupName + OUStringChar(GLOS_DELIM) + OUString::number(nWritable)));
     }
     return OUString();
 }

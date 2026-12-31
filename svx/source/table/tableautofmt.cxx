@@ -30,9 +30,12 @@ common functionality of SwTableAutoFormatTable and ScAutoFormat
 #include <com/sun/star/beans/PropertyAttribute.hpp>
 #include <config_folders.h>
 #include <editeng/memberids.h>
+#include <osl/file.hxx>
 #include <rtl/bootstrap.hxx>
 #include <svl/intitem.hxx>
 #include <svx/rotmodit.hxx>
+#include <tools/urlobj.hxx>
+#include <unotools/pathoptions.hxx>
 #include <svx/svxtableitems.hxx>
 #include <com/sun/star/xml/sax/Writer.hpp>
 #include <editeng/adjustitem.hxx>
@@ -429,16 +432,42 @@ void SvxAutoFormat::ResetParent(const OUString& rName)
     }
 }
 
+// The table styles of Calc that the user has changed. They are in the profile: the installed file
+// can be read-only, and on macOS it is sealed by the signature of the application.
+static OUString lcl_GetUserStylesURL()
+{
+    INetURLObject aURL;
+    aURL.SetSmartURL(SvtPathOptions().GetUserConfigPath());
+    aURL.setFinalSlash();
+    aURL.Append(u"tablestyles.xml");
+    return aURL.GetMainURL(INetURLObject::DecodeMechanism::NONE);
+}
+
 bool SvxAutoFormat::Load(bool bWriter)
 {
-    OUString sStyles = "/svx/tablestyles.xml";
     if (!bWriter)
-        sStyles = "/calc/tablestyles.xml";
+    {
+        const OUString sUserURL = lcl_GetUserStylesURL();
+        osl::DirectoryItem aItem;
+        if (osl::DirectoryItem::get(sUserURL, aItem) == osl::FileBase::E_None)
+        {
+            if (LoadFile(sUserURL) && size() > 0)
+                return true;
+            // Not readable: start again with the installed styles.
+            Clear();
+        }
+    }
 
+    OUString sPath = bWriter ? u"$BRAND_BASE_DIR/" LIBO_SHARE_FOLDER "/svx/tablestyles.xml"_ustr
+                             : u"$BRAND_BASE_DIR/" LIBO_SHARE_FOLDER "/calc/tablestyles.xml"_ustr;
+    rtl::Bootstrap::expandMacros(sPath);
+    return LoadFile(sPath);
+}
+
+bool SvxAutoFormat::LoadFile(const OUString& sPath)
+{
     try
     {
-        OUString sPath(u"$BRAND_BASE_DIR/" LIBO_SHARE_FOLDER + sStyles);
-        rtl::Bootstrap::expandMacros(sPath);
         SfxMedium aMedium(sPath, StreamMode::STD_READ);
 
         SvStream* pStream = aMedium.GetInStream();
@@ -477,8 +506,8 @@ bool SvxAutoFormat::Save()
 {
     try
     {
-        OUString sPath(u"$BRAND_BASE_DIR/" LIBO_SHARE_FOLDER "/calc/tablestyles.xml"_ustr);
-        rtl::Bootstrap::expandMacros(sPath);
+        const OUString sPath = lcl_GetUserStylesURL();
+        osl::Directory::createPath(sPath.copy(0, sPath.lastIndexOf('/')));
         SfxMedium aMedium(sPath, StreamMode::STD_WRITE);
 
         SvStream* pStream = aMedium.GetOutStream();

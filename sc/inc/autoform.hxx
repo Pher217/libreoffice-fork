@@ -70,6 +70,8 @@ private:
     struct Impl;
     std::unique_ptr<Impl> mpImpl;
 
+    void Clear() override;
+
 public:
     ScAutoFormat();
     ~ScAutoFormat();

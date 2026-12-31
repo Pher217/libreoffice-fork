@@ -118,7 +118,7 @@ void GalleryTheme::UnlockBroadcaster()
 
 bool GalleryTheme::InsertObject(const SgaObject& rObj, sal_uInt32 nInsertPos)
 {
-    if (!rObj.IsValid())
+    if (!rObj.IsValid() || IsReadOnly())
         return false;
 
     GalleryObject* pFoundEntry = nullptr;
@@ -168,6 +168,9 @@ void GalleryTheme::SetPreviewBitmapAndStrings(sal_uInt32 nPos, const Bitmap& rBi
 
 void GalleryTheme::RemoveObject(sal_uInt32 nPos)
 {
+    if (IsReadOnly())
+        return;
+
     auto it = maGalleryObjectCollection.getObjectList().begin() + nPos;
     std::unique_ptr<GalleryObject> pEntry = std::move(*it);
     maGalleryObjectCollection.getObjectList().erase( it );

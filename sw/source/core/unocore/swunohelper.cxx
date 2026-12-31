@@ -17,6 +17,8 @@
  *   the License at http://www.apache.org/licenses/LICENSE-2.0 .
  */
 
+#include <config_features.h>
+
 #include <com/sun/star/uno/Sequence.h>
 #include <com/sun/star/uno/Exception.hpp>
 #include <com/sun/star/ucb/UniversalContentBroker.hpp>
@@ -34,6 +36,8 @@
 #include <comphelper/diagnose_ex.hxx>
 #include <rtl/ustring.hxx>
 #include <osl/diagnose.h>
+#include <osl/file.hxx>
+#include <rtl/bootstrap.hxx>
 #include <ucbhelper/contentidentifier.hxx>
 #include <ucbhelper/content.hxx>
 #include <swunohelper.hxx>
@@ -256,6 +260,27 @@ bool UCB_GetFileListOfFolder( const OUString& rURL,
         bOk = false;
     }
     return bOk;
+}
+
+bool IsInReadOnlyInstallation( const OUString& rURL )
+{
+#if defined MACOSX && HAVE_FEATURE_READONLY_INSTALLSET
+    // Both sides without links and "..", so that they can be compared.
+    static const OUString aInstallation = []() -> OUString {
+        OUString aBase(u"$BRAND_BASE_DIR"_ustr);
+        rtl::Bootstrap::expandMacros(aBase);
+        OUString aRet;
+        osl::FileBase::getAbsoluteFileURL(OUString(), aBase, aRet);
+        // In the running application the variable ends with "/..", and then the result with "/".
+        return aRet.endsWith("/") ? aRet : aRet + "/";
+    }();
+    OUString aURL;
+    return osl::FileBase::getAbsoluteFileURL(OUString(), rURL, aURL) == osl::FileBase::E_None
+           && aURL.startsWith(aInstallation);
+#else
+    (void)rURL;
+    return false;
+#endif
 }
 
 bool needToMapFillItemsToSvxBrushItemTypes(const SfxItemSet& rSet,

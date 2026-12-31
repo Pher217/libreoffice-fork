@@ -204,8 +204,15 @@ public:
 
     static const SfxItemPropertySet& GetTablePropertySet();
 
+    /// Calc: the styles in the user profile, or else the installed ones. Writer: the installed ones.
     bool Load(bool bWriter);
+    /// Writes the styles of Calc into the user profile.
     bool Save();
+
+private:
+    bool LoadFile(const OUString& sPath);
+    /// Drops all styles, without saving.
+    virtual void Clear() {}
 };
 
 /* vim:set shiftwidth=4 softtabstop=4 expandtab: */

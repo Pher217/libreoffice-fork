@@ -122,6 +122,10 @@ public:
     void            ShowError();
     bool            IsGlosPathErr() const { return m_bError; }
     std::vector<OUString> const& GetPathArray() const { return m_PathArr; }
+
+    /** The number of the folder to write to when nPath is asked for: nPath itself, or the folder of
+        the user (the last one) when nPath is inside a read-only installation. */
+    sal_uInt16      GetWritablePath(sal_uInt16 nPath) const;
 };
 
 #endif // INCLUDED_SW_SOURCE_UIBASE_INC_GLOSDOC_HXX
