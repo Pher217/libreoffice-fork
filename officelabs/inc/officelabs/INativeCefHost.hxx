@@ -91,6 +91,12 @@ public:
     /// again from the destructor.
     virtual void destroy() = 0;
 
+#ifdef MACOSX
+    /// Take the host with the browser in it into another window: undocking
+    /// gives the sidebar a window of its own.
+    virtual void moveTo(NativeParent frameParent) = 0;
+#endif
+
     /// Reposition/resize the host to the given SCREEN-PIXEL rectangle
     /// (top-left origin -- the LO/VCL convention on every platform; macOS
     /// impls are responsible for their own bottom-left Cocoa y-flip

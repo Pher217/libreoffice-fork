@@ -119,6 +119,15 @@ public:
         destroyInternal();
     }
 
+    void moveTo(NativeParent frameParent) override
+    {
+        NSView* pSuperview = static_cast<NSView*>(frameParent.handle);
+        if (!m_pChildView || !pSuperview)
+            return;
+        @autoreleasepool { [pSuperview addSubview:m_pChildView]; }
+        m_pSuperview = pSuperview;
+    }
+
     void setBounds(int x, int y, int w, int h) override
     {
         if (!m_pChildView)
@@ -144,7 +153,12 @@ public:
                                fromView:nil]
             : screenRect; // defensive fallback if not yet attached to a window
 
-        @autoreleasepool { [m_pChildView setFrame:targetRect]; }
+        // It was hidden while another deck was open.
+        @autoreleasepool
+        {
+            [m_pChildView setFrame:targetRect];
+            [m_pChildView setHidden:NO];
+        }
     }
 
     void show() override

@@ -129,6 +129,10 @@ private:
 #ifdef MACOSX
     // The frame is gone, and with it the browser and the native host.
     void detachFromFrame();
+
+    // Undocking gives the sidebar a window of its own, docking takes it away
+    // again. Takes the browser along into the window the panel is in now.
+    void followFrame();
 #endif
 
     void initOrReattachCefBrowser();
