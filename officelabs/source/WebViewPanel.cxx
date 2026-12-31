@@ -52,8 +52,11 @@
 #include <officelabs/WebViewMessageHandler.hxx>
 #include <officelabs/DocumentController.hxx>
 #include <officelabs/InlineCompletionController.hxx>
+#include <officelabs/MainThread.hxx>
 #include <officelabs/OfficelabsBrowserApp.hxx>
 #include <officelabs/PanelHostVisibility.hxx>
+#include <officelabs/PanelKeys.hxx>
+#include <officelabs/PanelMenu.hxx>
 #include <officelabs/StudioWindow.hxx>
 
 #include <sfx2/bindings.hxx>
@@ -64,6 +67,8 @@
 #include <vcl/svapp.hxx>
 #include <vcl/syschild.hxx>
 #include <vcl/sysdata.hxx>
+#include <vcl/syswin.hxx>
+#include <vcl/vclevent.hxx>
 #include <sal/log.hxx>
 #include <rtl/bootstrap.hxx>
 #include <osl/file.hxx>
@@ -80,35 +85,80 @@
 #include <include/cef_keyboard_handler.h>
 #include <include/cef_load_handler.h>
 #include <include/cef_resource_request_handler.h>
+#include <include/cef_task.h>
 
 #include <functional>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <vector>
 #include <algorithm>
+
+#ifdef MACOSX
+namespace officelabs { void studioWindowPumpNativeEvents(double fSeconds); }
+#endif
 
 // ============================================================
 // Per-frame CEF state — one entry per LO document frame handle
 // ============================================================
 namespace {
 
+#ifdef MACOSX
+/// Hears that the window of a frame goes, while its NSView is still there, and lets go of the
+/// browser in it. On Windows the host hears that itself (WM_NCDESTROY).
+class FrameWatcher
+{
+public:
+    FrameWatcher(vcl::Window& rWindow, officelabs::NativeWindowHandle hFrame)
+        : m_pWindow(&rWindow)
+        , m_hFrame(hFrame)
+    {
+        m_pWindow->AddEventListener(LINK(this, FrameWatcher, WindowEventHdl));
+    }
+    ~FrameWatcher() { m_pWindow->RemoveEventListener(LINK(this, FrameWatcher, WindowEventHdl)); }
+
+private:
+    DECL_LINK(WindowEventHdl, VclWindowEvent&, void);
+
+    VclPtr<vcl::Window> m_pWindow;
+    officelabs::NativeWindowHandle m_hFrame;
+};
+
+IMPL_LINK(FrameWatcher, WindowEventHdl, VclWindowEvent&, rEvent, void)
+{
+    if (rEvent.GetId() != VclEventId::ObjectDying)
+        return;
+    // A program can close a document from any thread, the browser and its view belong to this one.
+    const officelabs::NativeWindowHandle hFrame = m_hFrame;
+    officelabs::runOnMainThread(
+        [hFrame]() { officelabs::WebViewPanel::eraseFrameState(hFrame); }); // deletes this
+}
+
+/// Browsers that were asked for and are not closed yet. CefShutdown() must not meet any.
+int s_nBrowsers = 0;
+#endif
+
 /// State that belongs to a single document frame (Writer/Calc/Impress window).
 /// Created when the AI panel is first opened in that frame.
 /// Survives panel destroy/recreate within the same frame (e.g. OLE activation).
-/// Destroyed when the frame's native handle is destroyed (native host
-/// observes this and calls WebViewPanel::eraseFrameState()), or explicitly
+/// Destroyed when the frame's native handle is destroyed (the native host
+/// on Windows and the FrameWatcher on macOS observe this and call
+/// WebViewPanel::eraseFrameState()), or explicitly
 /// via WebViewPanel::cleanupPersistentBrowser() at CEF shutdown.
 struct PerFrameCefState
 {
     CefRefPtr<CefBrowser>                        browser;
     std::unique_ptr<officelabs::INativeCefHost>  host;
     CefRefPtr<CefMessageRouterBrowserSide>       messageRouter;
-    std::unique_ptr<officelabs::WebViewMessageHandler> messageHandler;
+    std::shared_ptr<officelabs::WebViewMessageHandler> messageHandler;
     CefRefPtr<CefClient>                         client;
     SfxObjectShell*                              lastDocShell = nullptr;
     bool                                         browserCreated = false;
+#ifdef MACOSX
+    std::unique_ptr<FrameWatcher>                watcher;
+#endif
 };
 
 /// All per-frame state, keyed by the LO frame's native handle.
@@ -118,38 +168,18 @@ static std::map<officelabs::NativeWindowHandle, PerFrameCefState> s_perFrameStat
 /// Used to broadcast syncCefWindowSize() to all panels on frame activation.
 static std::vector<officelabs::WebViewPanel*> s_allPanels;
 
+/// Whether a panel still exists by the time a call that was posted for it runs. A document can be
+/// closed before its browser is there.
+bool isAlive(const officelabs::WebViewPanel* pPanel)
+{
+    return std::find(s_allPanels.begin(), s_allPanels.end(), pPanel) != s_allPanels.end();
+}
+
 } // anonymous namespace
 
 // ============================================================
 // Helpers
 // ============================================================
-namespace {
-
-// CEF normalizes CefKeyEvent::windows_key_code to the Windows VK_* numbering
-// on EVERY platform (a CEF convention, not a Windows-only artifact -- see
-// include/internal/cef_types.h). These two are defined locally, as plain
-// portable integers, so this cross-platform file does not need <windows.h>
-// (which is excluded on mac by WebViewPanel.hxx's #ifdef _WIN32 guard) just
-// to name them.
-constexpr int kVkF5 = 0x74;      // VK_F5
-constexpr int kVkEscape = 0x1B;  // VK_ESCAPE
-
-// Helper: invoke a std::function on VCL thread via PostUserEvent
-void VclDispatchCb(void* pData, void*)
-{
-    auto* pFn = static_cast<std::function<void()>*>(pData);
-    (*pFn)();
-    delete pFn;
-}
-
-void postToVclThread(std::function<void()> fn)
-{
-    auto* pData = new std::function<void()>(std::move(fn));
-    Application::PostUserEvent(LINK_NONMEMBER(pData, VclDispatchCb));
-}
-
-} // anonymous namespace
-
 namespace {
 
 // Minimal helpers for the load-error fallback page.
@@ -208,11 +238,29 @@ static std::string base64Encode(const std::string& rInput)
 
 namespace officelabs {
 
+#ifdef MACOSX
+/// Lets go of a native host once the browser is back at its message loop.
+class DropHostTask final : public CefTask
+{
+public:
+    explicit DropHostTask(std::unique_ptr<INativeCefHost> pHost)
+        : m_pHost(std::move(pHost))
+    {
+    }
+    void Execute() override { m_pHost.reset(); }
+
+private:
+    std::unique_ptr<INativeCefHost> m_pHost;
+    IMPLEMENT_REFCOUNTING(DropHostTask);
+};
+#endif
+
 // ============================================================
 // CefClient implementation for this panel
 // ============================================================
 class WebViewCefClient final : public CefClient,
                                 public CefCommandHandler,
+                                public CefContextMenuHandler,
                                 public CefLifeSpanHandler,
                                 public CefRequestHandler,
                                 public CefResourceRequestHandler,
@@ -230,11 +278,20 @@ public:
     /// Update the panel pointer (called on attach/detach within same frame).
     void setPanel(WebViewPanel* p) { m_pPanel.store(p, std::memory_order_release); }
 
+#ifdef MACOSX
+    /// For a frame that closes before its browser is there: that is created in the view of the host.
+    void keepHostUntilCreated(std::unique_ptr<INativeCefHost> pHost)
+    {
+        m_pHostOfClosedFrame = std::move(pHost);
+    }
+#endif
+
     /// Cache the browser for use in crash recovery (when panel pointer may be null).
     void setBrowser(CefRefPtr<CefBrowser> b) { m_browser = b; }
 
     // CefClient
     CefRefPtr<CefCommandHandler> GetCommandHandler() override { return this; }
+    CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
     CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
     CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
@@ -249,6 +306,14 @@ public:
     {
         SAL_INFO("officelabs.cef", "Blocked Chrome command " << command_id);
         return true;
+    }
+
+    // CefContextMenuHandler
+    void OnBeforeContextMenu(CefRefPtr<CefBrowser> /*browser*/, CefRefPtr<CefFrame> /*frame*/,
+                             CefRefPtr<CefContextMenuParams> /*params*/,
+                             CefRefPtr<CefMenuModel> model) override
+    {
+        keepPanelMenuCommands(*model);
     }
 
     // CefKeyboardHandler — intercept LO-bound hotkeys before CEF handles them.
@@ -266,33 +331,64 @@ public:
         if (event.type != KEYEVENT_RAWKEYDOWN && event.type != KEYEVENT_KEYDOWN)
             return false;
 
-        const int vk = event.windows_key_code;
-
         // F5  → .uno:Presentation (start slideshow from first slide)
         // F5+Shift → .uno:PresentationCurrentSlide (start from current slide)
+        // true prevents CEF from processing this key
+        return isForOfficeBeforePage(event.windows_key_code) && forwardKey(event);
+    }
+
+    /// Only for what the page did not use (preventDefault). It needs Escape itself: to refuse a
+    /// permission, and to close its menus and dialogs.
+    bool OnKeyEvent(CefRefPtr<CefBrowser> /*browser*/,
+                    const CefKeyEvent& event,
+                    CefEventHandle /*os_event*/) override
+    {
+        if (event.type != KEYEVENT_RAWKEYDOWN && event.type != KEYEVENT_KEYDOWN)
+            return false;
+
         // Escape → stop running slideshow / close fullscreen presentation
-        if (vk != kVkF5 && vk != kVkEscape)
-            return false;
-
-        WebViewPanel* pPanel = m_pPanel.load(std::memory_order_acquire);
-        if (!pPanel)
-            return false;
-
-        pPanel->forwardKeyToFrame(vk, (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0);
-        return true;  // prevent CEF from processing this key
+        return isForOfficeAfterPage(event.windows_key_code) && forwardKey(event);
     }
 
     // CefLifeSpanHandler
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override
     {
+#ifdef MACOSX
+        // The message loop of CEF runs without it, and a program can close the document meanwhile.
+        SolarMutexGuard aGuard;
+        // The frame may have been closed in the meantime, then nobody else will close this one.
+        // It may also be without a panel for a moment, while a chart is being edited.
+        const auto itState
+            = std::find_if(s_perFrameState.begin(), s_perFrameState.end(),
+                           [this](const auto& rState) { return rState.second.client.get() == this; });
+        if (itState == s_perFrameState.end())
+        {
+            browser->GetHost()->CloseBrowser(true);
+            // Takes the view of the browser along, which is still being set up here.
+            CefPostTask(TID_UI, new DropHostTask(std::move(m_pHostOfClosedFrame)));
+            return;
+        }
+        itState->second.browser = browser;
+        setBrowser(browser);
+#endif
         WebViewPanel* panel = m_pPanel.load(std::memory_order_acquire);
         if (panel)
             panel->onBrowserCreated(browser);
     }
 
+#ifdef MACOSX
+    /// The browser is one view among others in the window of the document. The default would ask
+    /// that window to close; the view goes with the native host instead.
+    bool DoClose(CefRefPtr<CefBrowser> /*browser*/) override { return true; }
+#endif
+
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override
     {
         m_messageRouter->OnBeforeClose(browser);
+#ifdef MACOSX
+        m_browser = nullptr;
+        --s_nBrowsers;
+#endif
     }
 
     // CefRequestHandler
@@ -486,10 +582,23 @@ public:
     IMPLEMENT_REFCOUNTING(WebViewCefClient);
 
 private:
+    bool forwardKey(const CefKeyEvent& rEvent)
+    {
+        WebViewPanel* pPanel = m_pPanel.load(std::memory_order_acquire);
+        if (!pPanel)
+            return false;
+        pPanel->forwardKeyToFrame(rEvent.windows_key_code,
+                                  (rEvent.modifiers & EVENTFLAG_SHIFT_DOWN) != 0);
+        return true;
+    }
+
     std::atomic<WebViewPanel*> m_pPanel;
     CefRefPtr<CefMessageRouterBrowserSide> m_messageRouter;
     CefRefPtr<CefBrowser> m_browser;  // cached for crash recovery
     bool m_bShowingLoadError = false;   // guards the load-error fallback page
+#ifdef MACOSX
+    std::unique_ptr<INativeCefHost> m_pHostOfClosedFrame;
+#endif
 };
 
 // ============================================================
@@ -512,9 +621,65 @@ void WebViewPanel::broadcastSyncToAllPanels()
         p->syncCefWindowSize();
 }
 
+/// Closes the browser of a frame and lets go of everything around it.
+static void releaseFrameState(PerFrameCefState& state)
+{
+    // The client (held by the browser until its close completes) still
+    // routes renderer messages to the router while CefShutdown() pumps;
+    // unregister the handler before destroying it, or the next cefQuery
+    // dispatches into freed memory (crash on restart, #160). Answers that are
+    // queued already keep it alive, and find no panel.
+    if (state.messageHandler)
+    {
+        state.messageHandler->setPanel(nullptr);
+        if (state.messageRouter)
+            state.messageRouter->RemoveHandler(state.messageHandler.get());
+    }
+
+    if (state.browser)
+    {
+        state.browser->GetHost()->CloseBrowser(true);
+        state.browser = nullptr;
+    }
+#ifdef MACOSX
+    else if (state.browserCreated && state.client && state.host)
+    {
+        state.host->hide();
+        static_cast<WebViewCefClient*>(state.client.get())
+            ->keepHostUntilCreated(std::move(state.host));
+    }
+#endif
+    state.client = nullptr;
+    state.messageRouter = nullptr;
+    state.messageHandler.reset();
+
+    if (state.host)
+    {
+        state.host->destroy();
+        state.host.reset();
+    }
+}
+
 void WebViewPanel::eraseFrameState(NativeWindowHandle hFrame)
 {
+#ifdef MACOSX
+    // No native window takes the browser along here, it has to be closed. First out of the map: a
+    // new frame may get the same handle.
+    if (auto aNode = s_perFrameState.extract(hFrame))
+    {
+        PerFrameCefState& state = aNode.mapped();
+        for (WebViewPanel* pPanel : s_allPanels)
+        {
+            if (pPanel->m_hFrameHandle == hFrame)
+                pPanel->detachFromFrame();
+        }
+        if (state.client)
+            static_cast<WebViewCefClient*>(state.client.get())->setPanel(nullptr);
+        releaseFrameState(state);
+    }
+#else
     s_perFrameState.erase(hFrame);
+#endif
 
     // The frame that just went away may be the one that opened the Studio
     // window (OFFICELABS_STUDIO). No-op if the Studio isn't open, or is owned
@@ -527,31 +692,19 @@ void WebViewPanel::cleanupPersistentBrowser()
     SAL_INFO("officelabs.cef", "cleanupPersistentBrowser: releasing all per-frame CEF state");
 
     for (auto& [handle, state] : s_perFrameState)
-    {
-        // The client (held by the browser until its close completes) still
-        // routes renderer messages to the router while CefShutdown() pumps;
-        // unregister the handler before destroying it, or the next cefQuery
-        // dispatches into freed memory (crash on restart, #160).
-        if (state.messageRouter && state.messageHandler)
-            state.messageRouter->RemoveHandler(state.messageHandler.get());
-
-        if (state.browser)
-        {
-            state.browser->GetHost()->CloseBrowser(true);
-            state.browser = nullptr;
-        }
-        state.client = nullptr;
-        state.messageRouter = nullptr;
-        state.messageHandler.reset();
-
-        if (state.host)
-        {
-            state.host->destroy();
-            state.host.reset();
-        }
-    }
+        releaseFrameState(state);
 
     s_perFrameState.clear();
+
+#ifdef MACOSX
+    // Closing needs the message loop, and this thread is it. Those of frames that were closed just
+    // before may not be done either. Bounded, so that a browser that hangs does not hold up the
+    // end of the office, and not for one that cannot close now.
+    for (int i = 0; s_nBrowsers > heldCefHostViews() && !IsInCefPump() && i < 300; ++i)
+        studioWindowPumpNativeEvents(0.01);
+    if (s_nBrowsers > 0)
+        SAL_WARN("officelabs.cef", s_nBrowsers << " browsers are not closed");
+#endif
 }
 
 WebViewPanel::WebViewPanel(weld::Widget* pParent, SfxBindings* pBindings)
@@ -570,19 +723,20 @@ WebViewPanel::WebViewPanel(weld::Widget* pParent, SfxBindings* pBindings)
     // Initialize CEF if needed, then determine whether to init a new browser
     // or reattach to an existing one for this frame. The frame handle is not
     // yet known here — initOrReattachCefBrowser() resolves it after layout.
-    bool bCefOk = CefInit::instance().initialize();
-    if (!bCefOk)
-    {
-        SAL_WARN("officelabs.cef", "CEF init failed - showing the error label");
-        m_xBuilder->weld_widget(u"cef_container"_ustr)->hide();
-        m_xBuilder->weld_label(u"cef_error"_ustr)->show();
-        return;
-    }
-
-    // Defer CEF browser creation to allow sidebar layout to complete.
-    // Then force the frame to re-layout so the sidebar deck picks up the
-    // correct dimensions.
+    // Deferred to allow sidebar layout to complete, and because a program can
+    // load a document on any thread, while CEF stays on the one it was
+    // started on. Then force the frame to re-layout so the sidebar deck picks
+    // up the correct dimensions.
     postToVclThread([this]() {
+        if (!isAlive(this))
+            return;
+        if (!CefInit::instance().initialize())
+        {
+            SAL_WARN("officelabs.cef", "CEF init failed - showing the error label");
+            m_xBuilder->weld_widget(u"cef_container"_ustr)->hide();
+            m_xBuilder->weld_label(u"cef_error"_ustr)->show();
+            return;
+        }
         initOrReattachCefBrowser();
 
         // Option C: force the frame to re-layout once CEF has attached.
@@ -593,6 +747,19 @@ WebViewPanel::WebViewPanel(weld::Widget* pParent, SfxBindings* pBindings)
         m_nReattachGraceTicks = 10;
         syncCefWindowSize();
     });
+}
+
+/// The last document closed: no panel is left to hide the host, and it would
+/// stay over the Start Center (project#399). Deliberately NOT
+/// hasOpenDocument(): during frame teardown m_pBindings' dispatcher and view
+/// frame may already be gone. The multi-window case is covered by the Start
+/// Center panel's own syncCefWindowSize(), which judges per frame. OLE
+/// in-place activation keeps the document shell.
+static void hideHostWithoutDocument(NativeWindowHandle hFrame)
+{
+    const auto itState = s_perFrameState.find(hFrame);
+    if (itState != s_perFrameState.end() && itState->second.host && !SfxObjectShell::Current())
+        itState->second.host->hide();
 }
 
 WebViewPanel::~WebViewPanel()
@@ -620,14 +787,12 @@ WebViewPanel::~WebViewPanel()
         if (state.host)
             state.host->setPanel(nullptr);
 
-        // The last document closed: no panel is left to hide the host, and it
-        // would stay over the Start Center (project#399). Deliberately NOT
-        // hasOpenDocument(): during frame teardown m_pBindings' dispatcher and
-        // view frame may already be gone. The multi-window case is covered by
-        // the Start Center panel's own syncCefWindowSize(), which judges per
-        // frame. OLE in-place activation keeps the document shell.
-        if (state.host && !SfxObjectShell::Current())
-            state.host->hide();
+        // A program can close the document on any thread, the host belongs to
+        // the main one (project#485).
+        if (Application::IsMainThread())
+            hideHostWithoutDocument(m_hFrameHandle);
+        else
+            postToVclThread([hFrame = m_hFrameHandle]() { hideHostWithoutDocument(hFrame); });
     }
 
     // Otherwise keep the native host WHERE IT IS during the destroy/recreate
@@ -708,7 +873,7 @@ void WebViewPanel::initCefBrowser()
     config.js_cancel_function = "cefQueryCancel";
     state.messageRouter = CefMessageRouterBrowserSide::Create(config);
 
-    state.messageHandler = std::make_unique<WebViewMessageHandler>(this);
+    state.messageHandler = std::make_shared<WebViewMessageHandler>(this);
     state.messageRouter->AddHandler(state.messageHandler.get(), true);
 
     state.client = new WebViewCefClient(this, state.messageRouter);
@@ -741,6 +906,11 @@ void WebViewPanel::initCefBrowser()
     if (!hCefParent)
         return;
 
+#ifdef MACOSX
+    if (vcl::Window* pFrameWindow = pSizedParent->GetSystemWindow())
+        state.watcher = std::make_unique<FrameWatcher>(*pFrameWindow, m_hFrameHandle);
+#endif
+
     // --- Create CEF browser ---
     CefWindowInfo windowInfo;
     CefBrowserSettings browserSettings;
@@ -752,7 +922,7 @@ void WebViewPanel::initCefBrowser()
              << reinterpret_cast<sal_uIntPtr>(m_hFrameHandle)
              << " URL: " << utf8Url);
 
-    CefBrowserHost::CreateBrowser(
+    const bool bAsked = CefBrowserHost::CreateBrowser(
         windowInfo,
         state.client,
         CefString(utf8Url.getStr()),
@@ -760,6 +930,12 @@ void WebViewPanel::initCefBrowser()
         nullptr,
         nullptr
     );
+#ifdef MACOSX
+    if (bAsked)
+        ++s_nBrowsers;
+#else
+    (void)bAsked;
+#endif
 
     state.browserCreated = true;
 
@@ -1143,10 +1319,22 @@ void WebViewPanel::onBrowserCreated(CefRefPtr<CefBrowser> browser)
 
     // Browser is ready — force immediate resize sync now that m_browser is set.
     postToVclThread([this]() {
+        if (!isAlive(this))
+            return;
         syncCefWindowSize();
         detectDocument();
     });
 }
+
+#ifdef MACOSX
+void WebViewPanel::detachFromFrame()
+{
+    m_aResizeTimer.Stop();
+    m_browser = nullptr;
+    m_pNativeHost = nullptr;
+    m_hFrameHandle = nullptr;
+}
+#endif
 
 void WebViewPanel::reloadBrowser()
 {

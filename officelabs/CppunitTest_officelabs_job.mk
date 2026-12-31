@@ -15,6 +15,7 @@ $(eval $(call gb_CppunitTest_set_include,officelabs_job,\
 ))
 
 $(eval $(call gb_CppunitTest_add_exception_objects,officelabs_job, \
+	officelabs/qa/cppunit/test_main_thread \
 	officelabs/qa/cppunit/test_officelabs_job \
 ))
 

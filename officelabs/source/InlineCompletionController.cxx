@@ -12,6 +12,7 @@
 #include <officelabs/AgentIdentity.hxx>
 #include <officelabs/BundledAgent.hxx>
 #include <officelabs/InlineCompletionEligibility.hxx>
+#include <officelabs/MainThread.hxx>
 
 #include <com/sun/star/awt/KeyModifier.hpp>
 #include <com/sun/star/awt/XVclWindowPeer.hpp>
@@ -60,12 +61,6 @@ const sal_uInt64 INFLIGHT_WATCHDOG_MS = 10000;
 // Safety resume for a sign_in_required pause: sign-in completed outside the
 // sidebar (a browser, another machine's session) never reports authStateChanged.
 const sal_uInt64 SIGN_IN_PAUSE_MS = 5 * 60 * 1000;
-
-void runOnVclThread(void* pData, void*)
-{
-    std::unique_ptr<std::function<void()>> pFn(static_cast<std::function<void()>*>(pData));
-    (*pFn)();
-}
 
 } // anonymous namespace
 
@@ -320,12 +315,10 @@ sal_Bool SAL_CALL InlineCompletionController::keyPressed(const css::awt::KeyEven
             aExpected.textBefore += OUString(cTyped);
 
             m_bTypeThroughPending = true;
-            auto* pFn = new std::function<void()>(
-                [pShared = m_pShared, sRemainder, aExpected]() {
-                    if (pShared->pOwner)
-                        pShared->pOwner->reanchorAfterTypeThrough(sRemainder, aExpected);
-                });
-            Application::PostUserEvent(LINK_NONMEMBER(pFn, runOnVclThread));
+            postToVclThread([pShared = m_pShared, sRemainder, aExpected]() {
+                if (pShared->pOwner)
+                    pShared->pOwner->reanchorAfterTypeThrough(sRemainder, aExpected);
+            });
             return false;
         }
     }
@@ -454,11 +447,10 @@ void InlineCompletionController::requestNow()
         FetchResult aResult = aFetcher(sBody);
         aResult.nMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                           std::chrono::steady_clock::now() - aStart).count();
-        auto* pFn = new std::function<void()>([pShared, nGen, aResult = std::move(aResult)]() {
+        postToVclThread([pShared, nGen, aResult = std::move(aResult)]() {
             if (pShared->pOwner)
                 pShared->pOwner->onResult(nGen, aResult);
         });
-        Application::PostUserEvent(LINK_NONMEMBER(pFn, runOnVclThread));
     }).detach();
 }
 

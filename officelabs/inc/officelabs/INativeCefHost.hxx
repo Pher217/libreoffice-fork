@@ -157,6 +157,13 @@ public:
 /// (macOS).
 std::unique_ptr<INativeCefHost> createNativeCefHost(WebViewPanel* pPanel);
 
+#ifdef MACOSX
+/// How many destroyed hosts AppKit still holds, and with them the view of the browser, which cannot
+/// close before that is gone. It does so with the focus in the sidebar while it handles a key or a
+/// choice in a menu, "Quit" for example.
+int heldCefHostViews();
+#endif
+
 } // namespace officelabs
 
 #endif // HAVE_FEATURE_CEF

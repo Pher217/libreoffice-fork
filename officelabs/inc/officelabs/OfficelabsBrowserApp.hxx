@@ -88,6 +88,10 @@ bool refusesBrowserRequest(const CefRefPtr<CefRequest>& rRequest);
 void StartCefPumpHeartbeat();
 void StopCefPumpHeartbeat();
 
+/// Whether the caller runs inside CefDoMessageLoopWork(), so that waiting for CEF is in vain.
+/// Cmd+Q in the sidebar does: the page gets the key first, and CEF hands it to the menu.
+bool IsInCefPump();
+
 } // namespace officelabs
 
 #endif // HAVE_FEATURE_CEF

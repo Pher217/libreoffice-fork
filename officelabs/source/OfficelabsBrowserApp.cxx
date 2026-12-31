@@ -52,6 +52,9 @@ std::atomic<bool> g_bPumpScheduled{ false };
 // drives shutdown.
 std::atomic<bool> g_bPumpEnabled{ true };
 
+// Whether CefDoMessageLoopWork() is on the stack. Main thread only.
+bool g_bInPump = false;
+
 // Runs one CEF pump iteration on the AppKit main thread, guarded against both
 // post-shutdown execution and reentrancy (CefDoMessageLoopWork() is not
 // reentrant, and a common-mode timer/block can fire while an earlier pump
@@ -61,12 +64,11 @@ void runCefPumpOnce()
 {
     if (!g_bPumpEnabled.load(std::memory_order_acquire))
         return;
-    static bool bInPump = false;
-    if (bInPump)
+    if (g_bInPump)
         return;
-    bInPump = true;
+    g_bInPump = true;
     CefDoMessageLoopWork();
-    bInPump = false;
+    g_bInPump = false;
 }
 
 // On-demand pump. Clears the coalescing guard *before* pumping so that any
@@ -191,6 +193,15 @@ void StartCefPumpHeartbeat()
 #ifdef MACOSX
     g_bPumpEnabled.store(true, std::memory_order_release);
     officelabs_start_pump_heartbeat(33, &officelabsHeartbeatPump);
+#endif
+}
+
+bool IsInCefPump()
+{
+#ifdef MACOSX
+    return g_bInPump;
+#else
+    return false;
 #endif
 }
 

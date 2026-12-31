@@ -80,8 +80,9 @@ public:
     static void broadcastSyncToAllPanels();
 
     /// Remove the per-frame CEF state entry for a destroyed native frame.
-    /// Called by a native host when it observes the owning LO frame being
-    /// torn down (Windows: WM_NCDESTROY on the subclassed frame HWND).
+    /// Called when the owning LO frame is being torn down (Windows: by the
+    /// native host, WM_NCDESTROY on the subclassed frame HWND; macOS: by the
+    /// FrameWatcher in WebViewPanel.cxx, where this also closes the browser).
     static void eraseFrameState(NativeWindowHandle hFrame);
 
     WebViewPanel(weld::Widget* pParent, SfxBindings* pBindings);
@@ -113,7 +114,8 @@ public:
 
     // Forward an intercepted CEF key event (F5 / Esc slideshow hotkeys) to
     // the native host so it can re-dispatch to the LO frame's accelerator
-    // table. Called by WebViewCefClient::OnPreKeyEvent.
+    // table. Called by WebViewCefClient, for Escape only if the page has no
+    // use for it.
     void forwardKeyToFrame(int vkCode, bool bShift);
 
     /// file:// URL of the bundled UI, or the dev server when
@@ -124,6 +126,11 @@ public:
     static OUString getUIUrl();
 
 private:
+#ifdef MACOSX
+    // The frame is gone, and with it the browser and the native host.
+    void detachFromFrame();
+#endif
+
     void initOrReattachCefBrowser();
     void initCefBrowser();
     void reattachCefBrowser();

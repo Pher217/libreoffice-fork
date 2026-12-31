@@ -17,6 +17,7 @@
 #include <officelabs/AgentHttp.hxx>
 #include <officelabs/AgentIdentity.hxx>
 #include <officelabs/BundledAgent.hxx>
+#include <officelabs/MainThread.hxx>
 #include <officelabs/StartCenterAccount.hxx>
 #include <officelabs/WebViewMessageHandler.hxx>
 
@@ -67,12 +68,6 @@ enum class Call
     Cancel,
     SignOut
 };
-
-void runOnVclThread(void* pData, void*)
-{
-    std::unique_ptr<std::function<void()>> pFn(static_cast<std::function<void()>*>(pData));
-    (*pFn)();
-}
 
 class StartCenterAccountWidget final : public sfx2::StartCenterAccountEntry
 {
@@ -215,11 +210,10 @@ void StartCenterAccountWidget::send(Call eCall)
     std::thread([=]() {
         const AgentResponse aResp
             = httpRequest(aMethod, aPath, OString(), nTimeout, readSessionToken());
-        auto* pFn = new std::function<void()>([=]() {
+        postToVclThread([=]() {
             if (StartCenterAccountWidget* pWidget = *pSelf)
                 pWidget->onResponse(eCall, nEpoch, aResp.nStatus, aResp.aBody);
         });
-        Application::PostUserEvent(LINK_NONMEMBER(pFn, runOnVclThread));
     }).detach();
 }
 

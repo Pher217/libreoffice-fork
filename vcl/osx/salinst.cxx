@@ -626,7 +626,9 @@ bool AquaSalInstance::DoYield(bool bWait, bool bHandleAllCurrentEvents)
         // window is in live resize
         bool bOldIsWaitingForNativeEvent = ImplGetSVData()->mpWinData->mbIsWaitingForNativeEvent;
         ImplGetSVData()->mpWinData->mbIsWaitingForNativeEvent = !o3tl::IsRunningUnitTest();
-        if( bWait && ! bHadEvent && !ImplGetSVData()->mpWinData->mbIsLiveResize )
+        // Another thread may have posted a user event since they were dispatched above, and the
+        // loop above has taken the wakeup event for it. Nothing would end the wait then.
+        if( bWait && ! bHadEvent && !HasUserEvents() && !ImplGetSVData()->mpWinData->mbIsLiveResize )
         {
             SolarMutexReleaser aReleaser;
 

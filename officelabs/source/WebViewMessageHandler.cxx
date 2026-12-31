@@ -24,12 +24,12 @@
 #include <officelabs/BrowserStorage.hxx>
 #include <officelabs/ConsentBridge.hxx>
 #include <officelabs/InlineCompletionEligibility.hxx>
+#include <officelabs/MainThread.hxx>
 
 #include <vcl/officelabstheme.hxx>
 
 #include <sal/log.hxx>
 #include <vcl/svapp.hxx>
-#include <tools/link.hxx>
 
 #include <com/sun/star/task/OfficeRestartManager.hpp>
 #include <com/sun/star/task/XInteractionHandler.hpp>
@@ -42,24 +42,6 @@
 #include <chrono>
 #include <functional>
 #include <mutex>
-
-namespace {
-
-// Helper: invoke a std::function on VCL thread via PostUserEvent
-void VclDispatchCb(void* pData, void*)
-{
-    auto* pFn = static_cast<std::function<void()>*>(pData);
-    (*pFn)();
-    delete pFn;
-}
-
-void postToVclThread(std::function<void()> fn)
-{
-    auto* pData = new std::function<void()>(std::move(fn));
-    Application::PostUserEvent(LINK_NONMEMBER(pData, VclDispatchCb));
-}
-
-} // anonymous namespace
 
 namespace officelabs {
 
@@ -169,9 +151,9 @@ constexpr sal_Int32 kMaxOpenableExternalUrlLength = 2048;
 
 bool isOpenableExternalUrl(const OUString& rUrl)
 {
-    // Opened via the OS's own URL handler (SystemShellExecute, URIS_ONLY),
-    // never a shell -- but a page that reaches this handler is untrusted
-    // content, and this is the only check before that handoff. https only:
+    // Opened via the OS's own URL handler (SystemShellExecute, URIS_ONLY). A
+    // page that reaches this handler is untrusted content, and this is the
+    // only check before that handoff. https only:
     // file://, javascript:, data:, mailto:, a bare path, or anything else
     // either escapes "show the user a page" or hands a native handler
     // attacker-chosen input. The one exception is our own support address,
@@ -189,9 +171,13 @@ bool isOpenableExternalUrl(const OUString& rUrl)
         const sal_Unicode c = rUrl[i];
         // Control characters, whitespace, and URI/shell metacharacters have
         // no place in a well-formed https URL -- reject rather than try to
-        // enumerate every unsafe scheme or encoding trick.
+        // enumerate every unsafe scheme or encoding trick. Except & and ;,
+        // query strings are full of them (core#246): Windows takes the address
+        // as it is (ShellExecuteExW), macOS and Linux put it into a command
+        // line for sh with a backslash before each character that is not a
+        // letter, a digit, / or . (test_open_external_url.cxx).
         if (c <= 0x20 || c == 0x7f
-            || c == '`' || c == ';' || c == '|' || c == '&' || c == '$'
+            || c == '`' || c == '|' || c == '$'
             || c == '<' || c == '>' || c == '"' || c == '\'' || c == '\\')
             return false;
     }
@@ -429,8 +415,8 @@ void WebViewMessageHandler::handleGetDocument(CefRefPtr<Callback> callback)
 
     // Re-read panel pointer inside VCL lambda (panel may have been
     // swapped between the CEF browser-UI-thread check and VCL dispatch).
-    postToVclThread([this, cb]() {
-        WebViewPanel* p = m_pPanel.load(std::memory_order_acquire);
+    postToVclThread([pThis = shared_from_this(), cb]() {
+        WebViewPanel* p = pThis->m_pPanel.load(std::memory_order_acquire);
         if (!p)
         {
             cb->Failure(500, "Panel destroyed during dispatch");
@@ -465,8 +451,8 @@ void WebViewMessageHandler::handleGetSelection(CefRefPtr<Callback> callback)
 
     CefRefPtr<Callback> cb = callback;
 
-    postToVclThread([this, cb]() {
-        WebViewPanel* p = m_pPanel.load(std::memory_order_acquire);
+    postToVclThread([pThis = shared_from_this(), cb]() {
+        WebViewPanel* p = pThis->m_pPanel.load(std::memory_order_acquire);
         if (!p)
         {
             cb->Failure(500, "Panel destroyed during dispatch");
@@ -506,8 +492,8 @@ void WebViewMessageHandler::handleApplyEdit(
 
     CefRefPtr<Callback> cb = callback;
 
-    postToVclThread([this, cb, editId, action]() {
-        WebViewPanel* p = m_pPanel.load(std::memory_order_acquire);
+    postToVclThread([pThis = shared_from_this(), cb, editId, action]() {
+        WebViewPanel* p = pThis->m_pPanel.load(std::memory_order_acquire);
         if (!p)
         {
             cb->Failure(500, "Panel destroyed during dispatch");
@@ -549,8 +535,8 @@ void WebViewMessageHandler::handleGetAppType(CefRefPtr<Callback> callback)
 
     CefRefPtr<Callback> cb = callback;
 
-    postToVclThread([this, cb]() {
-        WebViewPanel* p = m_pPanel.load(std::memory_order_acquire);
+    postToVclThread([pThis = shared_from_this(), cb]() {
+        WebViewPanel* p = pThis->m_pPanel.load(std::memory_order_acquire);
         if (!p)
         {
             cb->Success("{\"appType\":\"\"}");
@@ -579,8 +565,8 @@ void WebViewMessageHandler::handleGetDocumentUrl(CefRefPtr<Callback> callback)
 
     CefRefPtr<Callback> cb = callback;
 
-    postToVclThread([this, cb]() {
-        WebViewPanel* p = m_pPanel.load(std::memory_order_acquire);
+    postToVclThread([pThis = shared_from_this(), cb]() {
+        WebViewPanel* p = pThis->m_pPanel.load(std::memory_order_acquire);
         if (!p)
         {
             cb->Success("{\"url\":\"\"}");
@@ -689,7 +675,7 @@ bool shellOpenExternalUrl(const OUString& rUrl)
 // renders remote/untrusted content into. isOpenableExternalUrl() is the
 // only gate; SystemShellExecute + URIS_ONLY is the same cross-platform
 // mechanism LibreOffice's own hyperlink control uses
-// (vcl/source/control/fixedhyper.cxx), never a shell.
+// (vcl/source/control/fixedhyper.cxx).
 //
 // Like requestOfficeRestart this touches no document and no panel, so it is
 // dispatched to the VCL thread purely to keep UNO component-context calls

@@ -46,6 +46,7 @@
 #include <rtl/ustring.hxx>
 #include <string>
 #include <atomic>
+#include <memory>
 
 namespace officelabs {
 
@@ -55,8 +56,8 @@ OFFICELABS_DLLPUBLIC std::string buildActiveThemeJson(const std::string& themeNa
 
 /// True when |rUrl| is safe to hand to the OS's URL opener for
 /// openExternalUrl: well-formed https, no control characters, no
-/// whitespace, no shell/URI metacharacters, and no longer than
-/// kMaxOpenableExternalUrlLength. Split out from handleOpenExternalUrl so
+/// whitespace, no shell/URI metacharacters other than & and ;, and no longer
+/// than kMaxOpenableExternalUrlLength. Split out from handleOpenExternalUrl so
 /// it is unit-testable without a CefBrowser/CefFrame.
 /// A page that reaches this handler is untrusted content -- this is the
 /// only gate before the URL is opened, so reject rather than best-effort.
@@ -77,7 +78,9 @@ OFFICELABS_DLLPUBLIC ExternalUrlOpen openExternalUrlValidated(const OUString& rU
 
 class WebViewPanel;
 
-class WebViewMessageHandler final : public CefMessageRouterBrowserSide::Handler
+/// Owned by std::shared_ptr: an answer that waits for the main thread owns it too.
+class WebViewMessageHandler final : public CefMessageRouterBrowserSide::Handler,
+                                    public std::enable_shared_from_this<WebViewMessageHandler>
 {
 public:
     explicit WebViewMessageHandler(WebViewPanel* pPanel);
