@@ -193,7 +193,6 @@ sw/uiconfig/swriter/ui/notebookbar.ui://GtkMenuItem[@id='UpdateChartsD'] button-
 sw/uiconfig/swriter/ui/notebookbar.ui://GtkMenuItem[@id='MenuReview-SpellingAndGrammarDialog'] button-no-label
 sw/uiconfig/swriter/ui/notebookbar.ui://GtkMenuItem[@id='MenuReview-SpellOnline'] button-no-label
 sw/uiconfig/swriter/ui/notebookbar.ui://GtkMenuItem[@id='MenuReview-ThesaurusDialog'] button-no-label
-sw/uiconfig/swriter/ui/notebookbar.ui://GtkMenuItem[@id='MenuReview-MoreDictionaries'] button-no-label
 sw/uiconfig/swriter/ui/notebookbar.ui://GtkMenuItem[@id='MenuReview-AutoCorrect'] button-no-label
 sw/uiconfig/swriter/ui/notebookbar.ui://GtkMenuItem[@id='MenuReview-AutoCorrectWhileTyping'] button-no-label
 sw/uiconfig/swriter/ui/notebookbar.ui://GtkMenuItem[@id='MenuReview-AutoFormatApply'] button-no-label

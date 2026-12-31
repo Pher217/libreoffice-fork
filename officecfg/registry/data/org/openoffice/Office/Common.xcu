@@ -340,24 +340,26 @@
         </prop>
       </node>
     </node>
+    <!-- OfficeLabs: links lead to our own pages. The entries for the community of LibreOffice are
+         gone from the menus; what still knows their commands ends at our contact page. -->
     <prop oor:name="SendFeedbackURL" oor:type="xs:string">
-      <value>https://hub.libreoffice.org/send-feedback/</value>
+      <value>https://officelabs.tech/contact</value>
     </prop>
     <prop oor:name="QA_URL" oor:type="xs:string">
-      <value>https://hub.libreoffice.org/forum/</value>
+      <value>https://officelabs.tech/contact</value>
     </prop>
     <!-- OfficeLabs: "LibreOffice Help" opens LibreOffice's online help (project#303). -->
     <prop oor:name="DocumentationURL" oor:type="xs:string">
       <value>https://help.libreoffice.org/latest/index.html</value>
     </prop>
     <prop oor:name="GetInvolvedURL" oor:type="xs:string">
-      <value>https://hub.libreoffice.org/joinus/</value>
+      <value>https://officelabs.tech/contact</value>
     </prop>
     <prop oor:name="DonationURL" oor:type="xs:string">
-      <value>https://hub.libreoffice.org/donation/</value>
+      <value>https://officelabs.tech/open-source</value>
     </prop>
     <prop oor:name="ReleaseNotesURL" oor:type="xs:string">
-      <value>https://hub.libreoffice.org/ReleaseNotes/</value>
+      <value>https://docs.officelabs.tech/changelog</value>
     </prop>
     <prop oor:name="CreditsURL" oor:type="xs:string">
       <value>https://hub.libreoffice.org/credits/</value>
@@ -369,13 +371,13 @@
       <value>https://hub.libreoffice.org/InstallJava/</value>
     </prop>
     <prop oor:name="VolunteerURL" oor:type="xs:string">
-      <value>https://hub.libreoffice.org/volunteersupport/</value>
+      <value>https://officelabs.tech/contact</value>
     </prop>
     <prop oor:name="PrivacyPolicyURL" oor:type="xs:string">
       <value>${PRIVACY_POLICY_URL}</value>
     </prop>
     <prop oor:name="ExtensionsURL" oor:type="xs:string">
-      <value>https://hub.libreoffice.org/extensions/</value>
+      <value>https://docs.officelabs.tech</value>
     </prop>
   </node>
   <node oor:name="Forms">

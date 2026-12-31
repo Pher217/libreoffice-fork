@@ -298,3 +298,53 @@ svx/source/unodraw/unopage.cxx
 svx/source/unodraw/unoshap2.cxx
 svx/source/unodraw/unoshape.cxx
 svx/source/unodraw/unoshtxt.cxx
+
+## --- Links lead to our own pages ----------------------------------------------------
+# About, the settings for web pages (Common.xcu) and the Extension Manager no longer lead to
+# LibreOffice, and the application loads no lists of dictionaries, templates, themes, icons,
+# colors or galleries from extensions.libreoffice.org: the setting AdditionsLink is empty, which
+# hides the buttons, and .uno:MoreDictionaries is gone from the menus. Installing an extension
+# from a file, the credits and LibreOffice Help stay. bin/check-built-in-links.py checks a built
+# application.
+cui/inc/tipoftheday.hrc
+cui/source/dialogs/AdditionsDialog.cxx
+cui/source/dialogs/about.cxx
+cui/source/inc/about.hxx
+cui/source/options/appearance.cxx
+cui/source/options/optlingu.cxx
+cui/source/tabpages/tpcolor.cxx
+cui/uiconfig/ui/aboutdialog.ui
+cui/uiconfig/ui/editmodulesdialog.ui
+desktop/source/deployment/gui/dp_gui_dialog2.cxx
+include/sfx2/AdditionsDialogHelper.hxx
+officecfg/registry/data/org/openoffice/Office/Common.xcu
+officecfg/registry/data/org/openoffice/Office/ExtensionManager.xcu
+officecfg/registry/schema/org/openoffice/Office/ExtensionManager.xcs
+postprocess/CustomTarget_registry.mk
+sc/uiconfig/scalc/menubar/menubar.xml
+sc/uiconfig/scalc/ui/notebookbar_compact.ui
+sc/uiconfig/scalc/ui/notebookbar_groupedbar_compact.ui
+sc/uiconfig/scalc/ui/notebookbar_groupedbar_full.ui
+sd/uiconfig/sdraw/menubar/menubar.xml
+sd/uiconfig/sdraw/ui/notebookbar_compact.ui
+sd/uiconfig/sdraw/ui/notebookbar_groupedbar_compact.ui
+sd/uiconfig/simpress/menubar/menubar.xml
+sd/uiconfig/simpress/ui/notebookbar_compact.ui
+sd/uiconfig/simpress/ui/notebookbar_groupedbar_compact.ui
+sd/uiconfig/simpress/ui/notebookbar_groupedbar_full.ui
+sfx2/qa/cppunit/view.cxx
+sfx2/source/dialog/AdditionsDialogHelper.cxx
+sfx2/source/doc/templatedlg.cxx
+solenv/sanitizers/ui/modules/swriter.false
+svx/source/gallery2/galbrws1.cxx
+sw/uiconfig/sglobal/menubar/menubar.xml
+sw/uiconfig/sweb/menubar/menubar.xml
+sw/uiconfig/swform/menubar/menubar.xml
+sw/uiconfig/swreport/menubar/menubar.xml
+sw/uiconfig/swriter/menubar/menubar.xml
+sw/uiconfig/swriter/ui/notebookbar.ui
+sw/uiconfig/swriter/ui/notebookbar_compact.ui
+sw/uiconfig/swriter/ui/notebookbar_groupedbar_compact.ui
+sw/uiconfig/swriter/ui/notebookbar_groupedbar_full.ui
+sw/uiconfig/swxform/menubar/menubar.xml
+readlicense_oo/docs/readme.xrm

@@ -46,6 +46,14 @@
         </info>
         <value/>
       </prop>
+      <prop oor:name="AdditionsLink" oor:type="xs:string" oor:nillable="false">
+        <info>
+          <desc>Server from which the application loads the lists of dictionaries, templates, themes, icons,
+            colors and galleries to be installed. Without one, the buttons for them are not shown.
+          </desc>
+        </info>
+        <value/>
+      </prop>
     </group>
     <group oor:name="ExtensionSecurity">
       <info>

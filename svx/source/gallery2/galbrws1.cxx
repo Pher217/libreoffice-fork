@@ -32,6 +32,7 @@
 #include <vcl/graphicfilter.hxx>
 #include <vcl/virdev.hxx>
 #include <com/sun/star/ucb/ContentCreationException.hpp>
+#include <sfx2/AdditionsDialogHelper.hxx>
 #include <sfx2/app.hxx>
 #include <sfx2/viewfrm.hxx>
 #include <sfx2/bindings.hxx>
@@ -158,6 +159,7 @@ GalleryBrowser::GalleryBrowser(
     mxThemes->connect_key_press(LINK(this, GalleryBrowser, KeyInputHdl1));
     mxThemes->set_size_request(-1, mxThemes->get_height_rows(6));
 
+    mxMoreGalleries->set_visible(AdditionsDialogHelper::IsAvailable());
     mxMoreGalleries->connect_clicked(LINK(this, GalleryBrowser, OnMoreGalleriesClick));
 
     // disable creation of new themes if a writable directory is not available

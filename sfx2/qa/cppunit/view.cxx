@@ -15,6 +15,9 @@
 #include <com/sun/star/drawing/XDrawView.hpp>
 #include <com/sun/star/beans/XPropertySet.hpp>
 
+#include <officecfg/Office/Common.hxx>
+#include <officecfg/Office/ExtensionManager.hxx>
+#include <sfx2/AdditionsDialogHelper.hxx>
 #include <sfx2/app.hxx>
 #include <sfx2/sfxsids.hrc>
 #include <sfx2/viewfrm.hxx>
@@ -47,6 +50,34 @@ public:
         MacrosTest::setUpX509(m_directories, "sfx2_view");
     }
 };
+
+CPPUNIT_TEST_FIXTURE(Sfx2ViewTest, testOwnLinks)
+{
+    // Given the settings the application comes with, then its links lead to our own pages:
+    const std::vector<OUString> aLinks{
+        officecfg::Office::Common::Help::StartCenter::InfoURL::get(),
+        officecfg::Office::Common::Menus::ReleaseNotesURL::get(),
+        officecfg::Office::Common::Menus::SendFeedbackURL::get(),
+        officecfg::Office::Common::Menus::QA_URL::get(),
+        officecfg::Office::Common::Menus::GetInvolvedURL::get(),
+        officecfg::Office::Common::Menus::DonationURL::get(),
+        officecfg::Office::Common::Menus::ExtensionsURL::get(),
+    };
+    const std::vector<OUString> aExpected{
+        u"https://officelabs.tech"_ustr,         u"https://docs.officelabs.tech/changelog"_ustr,
+        u"https://officelabs.tech/contact"_ustr, u"https://officelabs.tech/contact"_ustr,
+        u"https://officelabs.tech/contact"_ustr, u"https://officelabs.tech/open-source"_ustr,
+        u"https://docs.officelabs.tech"_ustr,
+    };
+    for (size_t i = 0; i < aLinks.size(); ++i)
+        CPPUNIT_ASSERT_EQUAL(aExpected[i], aLinks[i]);
+
+    // And there is no server to load lists of dictionaries, templates and the like from, so that
+    // nothing offers them:
+    CPPUNIT_ASSERT(!AdditionsDialogHelper::IsAvailable());
+    CPPUNIT_ASSERT_EQUAL(
+        OUString(), officecfg::Office::ExtensionManager::ExtensionRepositories::WebsiteLink::get());
+}
 
 CPPUNIT_TEST_FIXTURE(Sfx2ViewTest, testReloadPage)
 {

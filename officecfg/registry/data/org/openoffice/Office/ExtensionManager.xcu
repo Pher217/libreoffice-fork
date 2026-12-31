@@ -19,8 +19,10 @@
 <!DOCTYPE oor:component-data SYSTEM "../../../../component-update.dtd">
 <oor:component-data xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:install="http://openoffice.org/2004/installation" oor:name="ExtensionManager" oor:package="org.openoffice.Office">
   <node oor:name="ExtensionRepositories">
+    <!-- OfficeLabs: no link to a website whose extensions we have not checked, and no lists loaded
+         from there (AdditionsLink is empty too). Installing from a file stays. -->
     <prop oor:name="WebsiteLink">
-      <value>https://extensions.libreoffice.org/</value>
+      <value></value>
     </prop>
   </node>
 </oor:component-data>

@@ -452,6 +452,7 @@ void SvxAppearanceTabPage::InitThemes()
 
     m_xSchemeList->connect_changed(LINK(this, SvxAppearanceTabPage, SchemeChangeHdl));
     m_xSchemeList->connect_popup_toggled(LINK(this, SvxAppearanceTabPage, SchemeListToggleHdl));
+    m_xMoreThemesBtn->set_visible(AdditionsDialogHelper::IsAvailable());
     m_xMoreThemesBtn->connect_clicked(LINK(this, SvxAppearanceTabPage, MoreThemesHdl));
 
     m_xEnableAppTheming->connect_toggled(LINK(this, SvxAppearanceTabPage, EnableAppThemingHdl));
@@ -537,6 +538,7 @@ static bool DisplayNameCompareLessThan(const vcl::IconThemeInfo& rInfo1,
 void SvxAppearanceTabPage::InitIcons()
 {
     // callbacks
+    m_xMoreIconsBtn->set_visible(AdditionsDialogHelper::IsAvailable());
     m_xMoreIconsBtn->connect_clicked(LINK(this, SvxAppearanceTabPage, OnMoreIconsClick));
     m_xIconsDropDown->connect_changed(LINK(this, SvxAppearanceTabPage, OnIconThemeChange));
     m_xToolbarIconSize->connect_changed(LINK(this, SvxAppearanceTabPage, OnToolbarIconSizeChange));
