@@ -375,3 +375,11 @@ sw/uiconfig/swriter/ui/notebookbar_groupedbar_compact.ui
 sw/uiconfig/swriter/ui/notebookbar_groupedbar_full.ui
 sw/uiconfig/swxform/menubar/menubar.xml
 readlicense_oo/docs/readme.xrm
+
+# The version: About names OfficeLabs 1.x first, no window shows the number of LibreOffice as ours, no "alpha"
+cui/Module_cui.mk
+cui/inc/strings.hrc
+desktop/inc/strings.hxx
+desktop/source/deployment/gui/dp_gui_service.cxx
+svtools/source/dialogs/insdlg.cxx
+uui/source/iahndl.cxx

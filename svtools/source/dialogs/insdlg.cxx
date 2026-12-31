@@ -21,6 +21,7 @@
 #include <svtools/strings.hrc>
 #include <svtools/svtresid.hxx>
 
+#include <unotools/brandtext.hxx>
 #include <unotools/configmgr.hxx>
 #include <comphelper/classids.hxx>
 #include <sot/stg.hxx>
@@ -127,7 +128,7 @@ void SvObjectServerList::FillInsertObjects()
 
                 if ( !aUIName.isEmpty() )
                 {
-                    aUIName = aUIName.replaceAll("%PRODUCTNAME", utl::ConfigManager::getProductName());
+                    aUIName = utl::withoutVersion(aUIName).replaceAll("%PRODUCTNAME", utl::ConfigManager::getProductName());
                     aUIName = aUIName.replaceAll("%PRODUCTVERSION", utl::ConfigManager::getProductVersion());
                 }
 
