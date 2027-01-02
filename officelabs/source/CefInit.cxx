@@ -23,6 +23,7 @@
 #include <officelabs/CefCachePath.hxx>
 #include <officelabs/CefDebugPort.hxx>
 #include <officelabs/CefInit.hxx>
+#include <officelabs/MacMemoryZone.hxx>
 #include <officelabs/MainThread.hxx>
 #include <officelabs/WebViewPanel.hxx>
 #include <officelabs/StudioWindow.hxx>
@@ -193,6 +194,7 @@ bool CefInit::initialize()
     // has process lifetime (see g_oLibraryLoader).
     if (!g_oLibraryLoader)
     {
+        registerSystemMemoryZone();
         g_oLibraryLoader.emplace();
         if (!g_oLibraryLoader->LoadInMain())
         {

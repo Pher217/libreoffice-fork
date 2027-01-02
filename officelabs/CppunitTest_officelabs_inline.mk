@@ -33,6 +33,12 @@ $(eval $(call gb_CppunitTest_use_libraries,officelabs_inline, \
 
 $(eval $(call gb_CppunitTest_use_sdk_api,officelabs_inline))
 
+ifeq ($(OS)-$(ENABLE_CEF),MACOSX-TRUE)
+$(eval $(call gb_CppunitTest_add_exception_objects,officelabs_inline, \
+	officelabs/qa/cppunit/test_mac_memory_zone \
+))
+endif
+
 ifeq ($(OS),WNT)
 $(eval $(call gb_CppunitTest_use_system_win32_libs,officelabs_inline,\
 	advapi32 \
