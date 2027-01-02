@@ -9,41 +9,34 @@
 #include <mach/mach.h>
 #include <malloc/malloc.h>
 
+#include <algorithm>
 #include <cstdlib>
+#include <vector>
 
 namespace
 {
-malloc_zone_t* firstZone()
+std::vector<malloc_zone_t*> zones()
 {
     vm_address_t* pZones = nullptr;
     unsigned nZones = 0;
     malloc_get_all_zones(mach_task_self(), nullptr, &pZones, &nZones);
-    return reinterpret_cast<malloc_zone_t*>(pZones[0]);
-}
-
-unsigned zoneCount()
-{
-    vm_address_t* pZones = nullptr;
-    unsigned nZones = 0;
-    malloc_get_all_zones(mach_task_self(), nullptr, &pZones, &nZones);
-    return nZones;
+    auto p = reinterpret_cast<malloc_zone_t**>(pZones);
+    return { p, p + nZones };
 }
 
 class MacMemoryZoneTest : public CppUnit::TestFixture
 {
 public:
-    // GIVEN memory of the office WHEN the system's zone is out of the list, as while
-    // the browser is loaded, THEN the memory still has a zone that can free it.
-    void testMemoryHasAZoneWhileTheSystemZoneIsOut()
+    // GIVEN memory of the office WHEN the system's zone, the first one, is left out,
+    // as while the browser is loaded, THEN another zone still answers for it.
+    void testMemoryHasAZoneWithoutTheSystemZone()
     {
-        malloc_zone_t* pSystem = firstZone();
         officelabs::registerSystemMemoryZone();
         void* p = std::malloc(100);
-
-        malloc_zone_unregister(pSystem);
-        const bool bFound = malloc_zone_from_ptr(p) != nullptr;
-        malloc_zone_register(pSystem);
-
+        const auto aZones = zones();
+        const bool bFound = std::any_of(aZones.begin() + 1, aZones.end(), [p](malloc_zone_t* pZone) {
+            return pZone->size(pZone, p) > 0;
+        });
         std::free(p);
         CPPUNIT_ASSERT(bFound);
     }
@@ -52,13 +45,13 @@ public:
     void testSecondCallAddsNothing()
     {
         officelabs::registerSystemMemoryZone();
-        const unsigned nBefore = zoneCount();
+        const size_t nBefore = zones().size();
         officelabs::registerSystemMemoryZone();
-        CPPUNIT_ASSERT_EQUAL(nBefore, zoneCount());
+        CPPUNIT_ASSERT_EQUAL(nBefore, zones().size());
     }
 
     CPPUNIT_TEST_SUITE(MacMemoryZoneTest);
-    CPPUNIT_TEST(testMemoryHasAZoneWhileTheSystemZoneIsOut);
+    CPPUNIT_TEST(testMemoryHasAZoneWithoutTheSystemZone);
     CPPUNIT_TEST(testSecondCallAddsNothing);
     CPPUNIT_TEST_SUITE_END();
 };
