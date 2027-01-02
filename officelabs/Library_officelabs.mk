@@ -105,6 +105,9 @@ $(eval $(call gb_Library_use_system_darwin_frameworks,officelabs,\
     CoreFoundation \
     IOSurface \
 ))
+$(eval $(call gb_Library_add_exception_objects,officelabs,\
+    officelabs/source/MacMemoryZone \
+))
 else
 # Windows: import lib (CEF_LIBS = libcef.lib) + the wrapper static lib.
 $(eval $(call gb_Library_add_libs,officelabs,\
