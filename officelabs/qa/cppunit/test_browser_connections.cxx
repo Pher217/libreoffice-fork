@@ -147,6 +147,14 @@ public:
         CPPUNIT_ASSERT(!sFeatures.empty() && sFeatures.front() != ',' && sFeatures.back() != ',');
     }
 
+    // GIVEN a Mac WHEN the browser starts THEN it makes no temporary copy of the
+    // application: the next start of the office could run from that copy.
+    void testNoTemporaryCopyOfTheApplication()
+    {
+        CPPUNIT_ASSERT(("," + disabledBrowserFeatures("") + ",").find(",MacAppCodeSignClone,")
+                       != std::string::npos);
+    }
+
     // GIVEN a refused address WHEN it is logged THEN the path, the query and the
     // user name are not in the log.
     void testLogHasOnlyTheHost()
@@ -184,6 +192,7 @@ public:
     CPPUNIT_TEST(testProxyIsNotUsed);
     CPPUNIT_TEST(testExistingFeatureListIsKept);
     CPPUNIT_TEST(testFeatureListHasNoEmptyEntry);
+    CPPUNIT_TEST(testNoTemporaryCopyOfTheApplication);
     CPPUNIT_TEST(testLogHasOnlyTheHost);
     CPPUNIT_TEST(testLogOfAnAddressWithoutHost);
     CPPUNIT_TEST(testLogStaysOnOneLine);
