@@ -60,10 +60,14 @@ std::vector<BrowserSwitch> browserSwitches()
 std::string disabledBrowserFeatures(const std::string& rExisting)
 {
     std::string sFeatures = rExisting;
+    // MacAppCodeSignClone is no network service. At every start it copies the application
+    // to a temporary folder, with soffice as a hard link, and deletes the copy after quitting.
+    // macOS can then start the office under the name in that copy, and it fails at once.
     for (const char* pFeature :
          { "AimEnabled", "AimServerEligibilityEnabled", "AimServerRequestOnStartupEnabled",
-           "AutofillServerCommunication", "MediaRouter", "NetworkTimeServiceQuerying",
-           "OptimizationGuideOnDeviceModel", "OptimizationHints", "Translate" })
+           "AutofillServerCommunication", "MacAppCodeSignClone", "MediaRouter",
+           "NetworkTimeServiceQuerying", "OptimizationGuideOnDeviceModel", "OptimizationHints",
+           "Translate" })
     {
         if (!sFeatures.empty())
             sFeatures += ',';
